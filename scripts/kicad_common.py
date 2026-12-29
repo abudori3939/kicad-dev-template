@@ -12,8 +12,7 @@ HARDWARE = os.path.join(ROOT, "hardware")
 
 # kicad-cli は小さな基板でも 1 つで約 1.5GB 使う。数十個を同時に動かして PC が操作不能になったことがあるため、
 # 別の端末やエージェントから起動したものも含めて、PC 全体で同時に動く数を制限する
-MAX_HEAVY = 2
-MIN_FREE_MB = 3000  # これより空きが少ない間は始めない
+FREE_MB_FOR = (3000, 6000)  # 1 つ目、2 つ目を始めるのに必要な空きメモリ。要素の数が同時に動く上限
 WAIT_SECONDS = 600
 MEMORY_LIMIT = 8 << 30  # 1 プロセスの上限。異常に増え続けたら、そのプロセスだけを失敗させる
 RUN_SECONDS = 300
@@ -29,27 +28,35 @@ def free_mb():
         return None
 
 
+def try_lock(f):
+    """ほかのプロセスが使っていなければ確保する。プロセスが強制終了しても OS が解放する。"""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
 @contextlib.contextmanager
 def heavy():
-    """重い処理の順番を待つ。MAX_HEAVY 個までしか同時に入れない。入れ子にしない。"""
-    try:
-        import fcntl
-    except ImportError:  # Windows では数を制限できない
-        yield
-        return
+    """重い処理の順番を待つ。入れ子にしない。空きメモリが分からない OS では 1 つずつ動かす。"""
     os.makedirs(SLOTS, mode=0o700, exist_ok=True)
     deadline, held = time.monotonic() + WAIT_SECONDS, None
     try:
         while held is None:
             free = free_mb()
-            for i in range(MAX_HEAVY if free is None or free >= MIN_FREE_MB else 0):
-                f = open(os.path.join(SLOTS, f"slot{i}"), "w")
-                try:
-                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            allowed = 1 if free is None else sum(free >= need for need in FREE_MB_FOR)
+            for i in range(allowed):
+                f = open(os.path.join(SLOTS, f"slot{i}"), "a")
+                if try_lock(f):
                     held = f
                     break
-                except BlockingIOError:
-                    f.close()
+                f.close()
             if held is None:
                 if time.monotonic() > deadline:
                     raise TimeoutError(f"{WAIT_SECONDS} 秒待っても KiCad を動かせない（空きメモリ {free}MB）。ほかの処理を終えてからやり直す")
@@ -57,7 +64,7 @@ def heavy():
         yield
     finally:
         if held:
-            held.close()  # プロセスが強制終了しても OS が解放する
+            held.close()
 
 
 def limit_memory():

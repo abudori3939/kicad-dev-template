@@ -121,14 +121,20 @@ class KicadLock(HookCase):
 
 
 class Load(unittest.TestCase):
-    def test_heavy_jobs_are_limited_across_processes(self):
+    def most_at_once(self, free):
+        """6 つのプロセスを同時に始め、同時に動いた最大数を返す。"""
         code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import kicad_common as k; k.SLOTS = sys.argv[2]\n"
-                "with k.heavy():\n a = time.time(); time.sleep(0.4); print(a, time.time())")
+                f"k.free_mb = lambda: {free}\n"
+                "with k.heavy():\n a = time.time(); time.sleep(0.3); print(a, time.time())")
         with tempfile.TemporaryDirectory() as d:
             jobs = [subprocess.Popen([sys.executable, "-c", code, os.path.join(ROOT, "scripts"), d], stdout=subprocess.PIPE, text=True) for _ in range(6)]
             spans = [tuple(map(float, j.communicate()[0].split())) for j in jobs]
-        self.assertEqual(len(spans), 6)
-        self.assertLessEqual(max(sum(a <= t < b for a, b in spans) for t, _ in spans), 2)
+        return max(sum(a <= t < b for a, b in spans) for t, _ in spans)
+
+    def test_heavy_jobs_are_limited_across_processes(self):
+        self.assertEqual(self.most_at_once(20000), 2)
+        self.assertEqual(self.most_at_once(4000), 1, "メモリの少ない PC")
+        self.assertEqual(self.most_at_once(None), 1, "空きメモリが分からない OS")
 
     def test_waits_when_memory_is_short(self):
         sys.path.insert(0, os.path.join(ROOT, "scripts"))
