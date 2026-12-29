@@ -120,5 +120,22 @@ class Freerouting(unittest.TestCase):
             self.assertEqual(run("--usage_and_diagnostic_data.disable_analytics=false").returncode, 1)
 
 
+
+class Format(unittest.TestCase):
+    def test_old_format_is_found_and_fixed(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        from check_env import SMOKE_SCH
+        with tempfile.TemporaryDirectory() as d:
+            f, lock = os.path.join(d, "a.kicad_sch"), os.path.join(d, "~a.kicad_sch.lck")
+            with open(f, "w") as h:
+                h.write(SMOKE_SCH)
+            run = lambda *a: subprocess.run([sys.executable, os.path.join(ROOT, "scripts/check_format.py"), *a, f], capture_output=True).returncode
+            self.assertEqual(run(), 1)
+            open(lock, "w").close()
+            self.assertEqual(run("--fix"), 1)
+            os.remove(lock)
+            self.assertEqual((run(), run("--fix"), run()), (1, 0, 0))
+
+
 if __name__ == "__main__":
     unittest.main()
