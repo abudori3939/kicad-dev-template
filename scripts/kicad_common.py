@@ -1,17 +1,82 @@
 """検査スクリプトの共通部品。"""
+import contextlib
 import glob
 import json
 import os
 import subprocess
+import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARDWARE = os.path.join(ROOT, "hardware")
+
+# kicad-cli は小さな基板でも 1 つで約 1.5GB 使う。数十個を同時に動かして PC が操作不能になったことがあるため、
+# 別の端末やエージェントから起動したものも含めて、PC 全体で同時に動く数を制限する
+MAX_HEAVY = 2
+MIN_FREE_MB = 3000  # これより空きが少ない間は始めない
+WAIT_SECONDS = 600
+MEMORY_LIMIT = 8 << 30  # 1 プロセスの上限。異常に増え続けたら、そのプロセスだけを失敗させる
+RUN_SECONDS = 300
+SLOTS = os.path.join(tempfile.gettempdir(), f"kicad-dev-template-{getattr(os, 'getuid', lambda: 'user')()}")
+
+
+def free_mb():
+    """空きメモリ（MB）。調べられない OS では None。"""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as f:
+            return next(int(line.split()[1]) // 1024 for line in f if line.startswith("MemAvailable"))
+    except (OSError, StopIteration):
+        return None
+
+
+@contextlib.contextmanager
+def heavy():
+    """重い処理の順番を待つ。MAX_HEAVY 個までしか同時に入れない。入れ子にしない。"""
+    try:
+        import fcntl
+    except ImportError:  # Windows では数を制限できない
+        yield
+        return
+    os.makedirs(SLOTS, mode=0o700, exist_ok=True)
+    deadline, held = time.monotonic() + WAIT_SECONDS, None
+    try:
+        while held is None:
+            free = free_mb()
+            for i in range(MAX_HEAVY if free is None or free >= MIN_FREE_MB else 0):
+                f = open(os.path.join(SLOTS, f"slot{i}"), "w")
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held = f
+                    break
+                except BlockingIOError:
+                    f.close()
+            if held is None:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"{WAIT_SECONDS} 秒待っても KiCad を動かせない（空きメモリ {free}MB）。ほかの処理を終えてからやり直す")
+                time.sleep(0.2)
+        yield
+    finally:
+        if held:
+            held.close()  # プロセスが強制終了しても OS が解放する
+
+
+def limit_memory():
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
+    except (ImportError, ValueError, OSError):
+        pass
 
 
 def cli(*args):
     """kicad-cli を英語表示で実行し、(終了コード, 出力) を返す。"""
     env = {**os.environ, "LC_ALL": "C", "LANG": "C", "LANGUAGE": "en"}
-    r = subprocess.run(["kicad-cli", *args], capture_output=True, text=True, env=env)
+    try:
+        with heavy():
+            r = subprocess.run(["kicad-cli", *args], capture_output=True, text=True, env=env, timeout=RUN_SECONDS,
+                               preexec_fn=limit_memory if os.name == "posix" else None)
+    except (subprocess.TimeoutExpired, TimeoutError) as e:
+        return 1, str(e)
     return r.returncode, r.stdout + r.stderr
 
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""人間が KiCad で開いているファイルの上書きを止める PreToolUse hook。
+"""人間が KiCad で開いているファイルの上書きと、KiCad の大量の同時起動を止める PreToolUse hook。
 
 KiCad は foo.kicad_sch を開くと、同じ場所に ~foo.kicad_sch.lck を作る。下位シートのロックは作らないので、
 同じフォルダか親フォルダで回路図が開かれていれば、下位シートも開いているとみなす。
@@ -303,12 +303,27 @@ def reads_only(name, args):
     return name in READERS
 
 
+def parallel_kicad(command):
+    """kicad-cli などを、数を制限せずに同時に起動するコマンドか。
+
+    1 つで約 1.5GB 使うため、並べると PC が操作不能になる。scripts/ の検査は自分で順番を待つので対象外。
+    """
+    outside = re.sub(r"'[^']*'|\"[^\"]*\"", " ", command)
+    background = re.search(r"(?<![&>|<])&(?![&>\d])", outside)
+    fan_out = re.search(r"\bxargs\b[^|;\n]*\s(-P|--max-procs)|\bparallel\b", command)
+    return bool((background or fan_out) and re.search(r"\b(kicad-cli|eeschema|pcbnew|freerouting-cli)\b", command))
+
+
 def main():
     data = json.load(sys.stdin)
     cwd = os.path.realpath(data.get("cwd") or os.getcwd())
     tool_input = data.get("tool_input", {})
     try:
         if data.get("tool_name") == "Bash":
+            if parallel_kicad(tool_input.get("command", "")):
+                print("KiCad を同時に起動しようとしています。1 つで約 1.5GB 使い、PC が操作不能になります。"
+                      "1 つずつ実行するか、順番を待つ scripts/ の検査を使ってください。", file=sys.stderr)
+                sys.exit(2)
             guard = Guard(os.environ.get("CLAUDE_PROJECT_DIR", cwd))
             if guard.open:
                 guard.command(tool_input.get("command", ""), cwd)

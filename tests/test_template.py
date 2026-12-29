@@ -120,6 +120,35 @@ class KicadLock(HookCase):
         self.assertFalse(self.edit("hw/a.kicad_sch"))
 
 
+class Load(unittest.TestCase):
+    def test_heavy_jobs_are_limited_across_processes(self):
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); import kicad_common as k; k.SLOTS = sys.argv[2]\n"
+                "with k.heavy():\n a = time.time(); time.sleep(0.4); print(a, time.time())")
+        with tempfile.TemporaryDirectory() as d:
+            jobs = [subprocess.Popen([sys.executable, "-c", code, os.path.join(ROOT, "scripts"), d], stdout=subprocess.PIPE, text=True) for _ in range(6)]
+            spans = [tuple(map(float, j.communicate()[0].split())) for j in jobs]
+        self.assertEqual(len(spans), 6)
+        self.assertLessEqual(max(sum(a <= t < b for a, b in spans) for t, _ in spans), 2)
+
+    def test_waits_when_memory_is_short(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import kicad_common as k
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.multiple(k, SLOTS=d, WAIT_SECONDS=0.3, free_mb=lambda: 500):
+            code, log = k.cli("version")
+        self.assertEqual(code, 1)
+        self.assertIn("空きメモリ 500MB", log)
+
+    def test_parallel_kicad_is_blocked(self):
+        sys.path.insert(0, HOOKS)
+        from guard_kicad_lock import parallel_kicad
+        for c in ("for f in *.kicad_pcb; do kicad-cli pcb drc $f & done; wait", "ls *.kicad_pcb | xargs -P4 -I{} kicad-cli pcb drc {}",
+                  "ls | xargs -P 8 -n1 kicad-cli pcb drc", "(kicad-cli sch erc a.kicad_sch) &"):
+            self.assertTrue(parallel_kicad(c), c)
+        for c in ("kicad-cli pcb drc a.kicad_pcb > /dev/null 2>&1", "kicad-cli sch erc a.kicad_sch && kicad-cli pcb drc a.kicad_pcb",
+                  "python3 scripts/check_all.py & wait", "kicad-cli version &> log", "sleep 1 & wait"):
+            self.assertFalse(parallel_kicad(c), c)
+
+
 class GuardMain(HookCase):
     def test_main_is_protected(self):
         edit = {"file_path": os.path.join(self.dir, "hw/a.kicad_sch")}

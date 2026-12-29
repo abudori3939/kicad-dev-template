@@ -44,6 +44,16 @@ KiCad の基板設計を、仕様から製造データの出力まで Claude Cod
 | `scripts/` | 環境確認、検査、自動配線など。検査は `check_all.py` でまとめて実行できる |
 | `.github/workflows/` | PR ごとに検査し、回路図と基板の画像を作る |
 
+## メモリの使いすぎを防ぐ
+
+KiCad の検査は 1 つで約 1.5GB 使うため、スクリプトは同時に 2 つまでしか動かさない。さらに Claude Code 全体に上限をかけておくと、想定外の処理があっても PC は操作できる（Ubuntu。32GB の PC の例）。
+
+```bash
+systemd-run --user --scope -p MemoryHigh=12G -p MemoryMax=16G -p MemorySwapMax=2G claude
+```
+
+上限を超えると、PC 全体ではなくこの中の処理だけが止まる。
+
 ## 注意
 
 - KiCad でファイルを開いている間、Claude はそのファイルを変更しない。直してほしいときは保存して閉じる。
