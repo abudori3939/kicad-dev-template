@@ -26,12 +26,24 @@ def version(path):
     return m[1] if m else None
 
 
+def projects(path):
+    """回路図に記録されたプロジェクト名。変換の前後で変わってはいけない。"""
+    with open(path, encoding="utf-8") as f:
+        return set(re.findall(r'\(project\s+"([^"]*)"', f.read()))
+
+
 def latest(path):
     """KiCad が最新形式で保存した内容の (形式番号, 一時ファイル)。元のファイルは変更しない。"""
-    tmp = os.path.join(tempfile.mkdtemp(prefix="kicad_format_"), os.path.basename(path))
+    src, d = os.path.dirname(os.path.abspath(path)), tempfile.mkdtemp(prefix="kicad_format_")
+    # プロジェクトと他のシートも置く。ないと、回路図内のプロジェクト名が空になり、部品番号との対応が失われる
+    for f in os.listdir(src):
+        if f.endswith((".kicad_pro", ".kicad_sch")):
+            shutil.copy(os.path.join(src, f), d)
+    tmp = os.path.join(d, os.path.basename(path))
     shutil.copy(path, tmp)
     r = subprocess.run(["kicad-cli", KIND[os.path.splitext(path)[1]], "upgrade", tmp], capture_output=True, text=True)
-    return (version(tmp) if r.returncode == 0 else None), tmp
+    ok = r.returncode == 0 and projects(tmp) == projects(path)
+    return (version(tmp) if ok else None), tmp
 
 
 def main(argv):

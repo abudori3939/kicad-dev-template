@@ -136,6 +136,25 @@ class Format(unittest.TestCase):
             os.remove(lock)
             self.assertEqual((run(), run("--fix"), run()), (1, 0, 0))
 
+    def test_project_name_is_kept(self):
+        sample = """(kicad_sch (version 20250114) (generator "eeschema") (generator_version "9.0")
+ (uuid "11111111-1111-4111-8111-111111111111") (paper "A4")
+ (lib_symbols (symbol "x:R" (in_bom yes) (on_board yes)))
+ (symbol (lib_id "x:R") (at 50 50 0) (unit 1) (in_bom yes) (on_board yes) (dnp no)
+  (uuid "33333333-3333-4333-8333-333333333333")
+  (property "Reference" "R1" (at 50 50 0)) (property "Value" "1k" (at 50 52 0))
+  (instances (project "a" (path "/11111111-1111-4111-8111-111111111111" (reference "R1") (unit 1)))))
+ (sheet_instances (path "/" (page "1"))))"""
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "a.kicad_sch")
+            for path, text in ((f, sample), (os.path.join(d, "a.kicad_pro"), "{}")):
+                with open(path, "w") as h:
+                    h.write(text)
+            r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts/check_format.py"), "--fix", f], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            with open(f) as h:
+                self.assertIn('(project "a"', h.read())
+
 
 if __name__ == "__main__":
     unittest.main()
