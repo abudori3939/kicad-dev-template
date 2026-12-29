@@ -1,0 +1,8 @@
+# KiCad のロック、個人設定、自動保存
+~*.lck
+*.kicad_prl
+*-backups/
+_autosave-*
+*.kicad_sch-bak
+*.kicad_pcb-bak
+.history/
