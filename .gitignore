@@ -6,3 +6,8 @@ _autosave-*
 *.kicad_sch-bak
 *.kicad_pcb-bak
 .history/
+
+# ローカルに導入したツールと作業用の出力
+.tools/
+build/
+__pycache__/

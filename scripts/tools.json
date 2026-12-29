@@ -1,0 +1,18 @@
+{
+  "python": "3.11",
+  "kicad_major": 10,
+  "freerouting": {
+    "version": "2.6.0",
+    "url": "https://github.com/freerouting/freerouting/releases/download/v{version}/{file}",
+    "files": {
+      "linux-x86_64": {
+        "file": "freerouting-cli-2.6.0-linux-x64.tar.gz",
+        "sha256": "dafccebde17577c6752e755eaba40504a6b37df03842b57be8b1bc9d17132445"
+      },
+      "linux-aarch64": {
+        "file": "freerouting-cli-2.6.0-linux-arm64.tar.gz",
+        "sha256": "fdbe82a36a1ae1e937819670630cfb5d05e6844850afc0144792e5d6c4ca9ab5"
+      }
+    }
+  }
+}
