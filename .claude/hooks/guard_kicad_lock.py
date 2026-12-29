@@ -28,7 +28,8 @@ READERS = {
 COPIERS = {"cp", "install", "rsync", "ln", "mv"}
 KICAD = {"kicad-cli", "eeschema", "pcbnew", "freerouting-cli"}
 # コード中の、書き込みらしい語
-WRITES = re.compile(r"""["'][wax]b?\+?["']|write|[Ss]ave|copy|replace|rename|remove|unlink|move|truncate""")
+WRITES = re.compile(r"""open\((?:[^()\n]|\([^()\n]*\))*["'](?:[wax]b?\+?|r\+b?|rb\+)["']|write|[Ss]ave|copy|os\.replace|rename|remove|unlink|move|truncate|subprocess|os\.system""")
+UNKNOWN = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w*|`")  # 値の分からない変数やコマンド置換
 INTERPRETERS = {"python", "python3", "node", "ruby", "perl", "bash", "sh", "zsh"}
 HELP = "KiCad で保存して閉じてもらってください。KiCad が異常終了して残ったロックなら、ユーザーに確認してから削除します。"
 
@@ -92,8 +93,8 @@ class Guard:
     def expand(self, word, cwd, variables, guess=True):
         """単語が指すパスの一覧。
 
-        変数を解決できなければ、名前で開いているファイルと照らす。名前も分からないときは、
-        コマンドが KiCad ファイルに触れているなら、開いているファイルかもしれないとみなす。
+        変数を解決できなければ、分かっている部分（フォルダと名前）で開いているファイルと照らす。
+        名前がまったく分からないときは、コマンドが KiCad ファイルに触れている場合だけ、開いているファイルかもしれないとみなす。
         """
         words = [word]
         for name, values in variables.items():
@@ -103,11 +104,11 @@ class Guard:
         for w in words:
             w = os.path.expanduser(os.path.expandvars(w))
             if "$" in w or "`" in w:
-                name = os.path.basename(w)
-                if guess and "$" not in name and "`" not in name:
-                    paths += [f for f in self.open if name and fnmatch.fnmatch(os.path.basename(f), name)]
-                elif guess and ".kicad_" in self.text:
-                    paths += self.open
+                known = w[:UNKNOWN.search(w).start()]
+                name = os.path.basename(UNKNOWN.sub("*", w))
+                if guess and name and (name.strip("*") or ".kicad_" in self.text):
+                    folder = os.path.realpath(os.path.join(cwd, os.path.dirname(known))) if "/" in known and not glob.has_magic(known) else ""
+                    paths += [f for f in self.open if f.startswith(folder.rstrip("/") + "/") and fnmatch.fnmatch(os.path.basename(f), name)]
                 continue
             full = os.path.join(cwd, w)
             paths += [os.path.realpath(p) for p in (glob.glob(full) if glob.has_magic(w) else []) or [full]]
@@ -150,11 +151,14 @@ class Guard:
 
     @staticmethod
     def assign(words, variables, following):
+        if words and words[0] in ("export", "local", "declare", "readonly", "typeset"):
+            words = [w for w in words[1:] if re.match(r"\w+=", w)]
         while words and (m := re.match(r"(\w+)=(.*)", words[0], re.S)):
-            if m[2] != "$":
-                variables[m[1]] = [m[2]]
-            else:  # $(...) の中身は分からない。mktemp なら、開いているファイルではない
-                variables[m[1]] = ["/dev/null/mktemp"] if following[:1] == ["mktemp"] else ["${UNKNOWN}"]
+            # $(...) の中身は分からない。mktemp なら、開いているファイルではない
+            if re.match(r"(\$\(|`)\s*mktemp\b", m[2]) or (m[2] == "$" and following[:1] == ["mktemp"]):
+                variables[m[1]] = ["/dev/null/mktemp"]
+            else:
+                variables[m[1]] = ["${UNKNOWN}" if m[2] == "$" else m[2]]
             words = words[1:]
         return words
 
@@ -361,7 +365,7 @@ def parallel_kicad(command):
                 return True
     # 引用符の中と、リダイレクトの & を除いてから、& で裏に回されるコマンドを調べる
     plain = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", "q", strip_heredocs(command))
-    plain = re.sub(r"\d*>&\d*-?|&>>?|<&\d*", " ", plain)
+    plain = re.sub(r"\d*>&\d*-?|&>>?|<&\d*", " ", plain.replace("|&", "|"))
     parts = re.split(r"(&&|\|\||[;\n|&()])", plain)
     for i, op in enumerate(parts):
         if op != "&":

@@ -88,6 +88,8 @@ class KicadLock(HookCase):
                   "sudo cp bak/a.kicad_sch hw/", "timeout 5 cp bak/a.kicad_sch hw/", "bash -c 'cp bak/a.kicad_sch hw/'",
                   "python3 draw.py hw/a.kicad_sch", "python3 -c \"open('hw/a.kicad_sch','w')\"", "find . -name '*.kicad_sch' -delete",
                   "find hw -name '*.kicad_sch' | xargs sed -i s/a/b/", "gh pr checkout 3", "git checkout nowhere",
+                  'S=$(date +%F); cp x "hw/$S.kicad_sch"', 'N=$(ls hw | grep .kicad_sch); cp x "hw/$N"', 'D=$(pwd); cp x "$D/hw/a.kicad_sch"', 'export F=hw/a.kicad_sch; cp x "$F"',
+                  "python3 -c \"import subprocess; subprocess.run(['sed','-i','s/a/b/','hw/a.kicad_sch'])\"", "python3 -c \"open('hw/a.kicad_sch','r+')\"",
                   "find hw -name '*.kicad_sch' | while read f; do sed -i s/a/b/ \"$f\"; done",
                   'for f in $(ls hw/*.kicad_sch); do sed -i s/a/b/ "$f"; done', "if true; then F=hw/a.kicad_sch; cp x $F; fi",
                   "python3 - <<'EOF'\nopen('hw/a.kicad_sch','w').write('x')\nEOF", "kicad-cli sch upgrade hw/a.kicad_sch",
@@ -100,7 +102,12 @@ class KicadLock(HookCase):
         for c in ("cp hw/a.kicad_sch /tmp/", "cat hw/a.kicad_sch", "grep x hw/*.kicad_sch > /tmp/x", "sed -n 1p hw/a.kicad_sch",
                   "kicad-cli sch erc -o /tmp/r hw/a.kicad_sch", "kicad-cli sch export pdf -o /tmp/a.pdf hw/a.kicad_sch",
                   'T=$(mktemp -d); rm -rf "$T"', 'T=$(mktemp -d); cp hw/a.kicad_sch "$T"; rm -rf "$T"',
-                  "python3 - <<'EOF'\nprint(open('hw/a.kicad_sch').read())\nEOF", 'cd "$X" && cat hw/a.kicad_sch', "gh pr view 3", "rm -rf other", "cp bak/b.txt hw/", "find . -name '*.pyc' -delete",
+                  "python3 - <<'EOF'\nprint(open('hw/a.kicad_sch').read())\nEOF", 'cd "$X" && cat hw/a.kicad_sch', "gh pr view 3",
+                  'D="$(mktemp -d)"; cp hw/a.kicad_sch "$D/"; rm -rf "$D"', 'export D=$(mktemp -d); cp hw/a.kicad_sch "$D"',
+                  'for f in hw/*.kicad_sch; do n=$(basename "$f" .kicad_sch); kicad-cli sch export pdf -o "/tmp/$n.pdf" "$f"; done',
+                  'S=$(date +%F); cp hw/a.kicad_sch "bak/a-$S.kicad_sch"',
+                  'S=$(date +%F); kicad-cli sch export pdf -o /tmp/a.pdf hw/a.kicad_sch && mv /tmp/a.pdf "/tmp/$S.pdf"',
+                  "python3 - <<'EOF'\nprint(open('hw/a.kicad_sch').read().replace('a', 'b'))\nEOF", "rm -rf other", "cp bak/b.txt hw/", "find . -name '*.pyc' -delete",
                   "python3 -m unittest discover tests", "git status", "git add hw/a.kicad_sch", "git commit -m 'git pull hw/a.kicad_sch'",
                   "git switch -c next", "git switch same", "git switch -c next same", "git restore --staged README.md",
                   "git checkout -- README.md", "git reset", "git reset HEAD README.md", "git stash show", "git stash list",
@@ -193,7 +200,7 @@ class Load(unittest.TestCase):
                   "ls | xargs -P4 -I{} sh -c 'kicad-cli pcb drc {}'"):
             self.assertTrue(parallel_kicad(c), c)
         for c in ("kicad-cli pcb drc a.kicad_pcb > /dev/null 2>&1", "kicad-cli sch erc a.kicad_sch && kicad-cli pcb drc a.kicad_pcb",
-                  "python3 scripts/check_all.py & wait", "kicad-cli version &> log", "sleep 1 & wait",
+                  "python3 scripts/check_all.py & wait", "kicad-cli version &> log", "sleep 1 & wait", "kicad-cli pcb drc a.kicad_pcb |& tee log",
                   'git commit -m "Run kicad-cli in parallel & safely"', 'grep -rn "parallel" scripts | grep kicad-cli',
                   "cat > a.md <<'EOF'\nkicad-cli a & kicad-cli b &\nEOF", "gh pr create --body 'kicad-cli & parallel'"):
             self.assertFalse(parallel_kicad(c), c)
@@ -447,6 +454,29 @@ class BrokenBoards(unittest.TestCase):
         code, out = self.drc(change, self.GOOD_RULES[:-2] + "\n", off)
         self.assertEqual(code, 1)
         self.assertErrors(out, "missing_footprint.*C9", "銅箔面 GND", "独自の設計ルールが使われていない", "重要な検査 shorting_items")
+
+    def test_small_unfilled_zone_is_not_hidden_by_large_one(self):
+        import pcbnew
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_board
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = os.path.join(tmp, "old.kicad_pcb"), os.path.join(tmp, "new.kicad_pcb")
+            b = pcbnew.LoadBoard(os.path.join(DEMO, "pic_programmer.kicad_pcb"))
+            big = max(b.Zones(), key=lambda z: z.GetFilledArea())
+            c, r = big.GetBoundingBox().GetCenter(), pcbnew.FromMM(4)
+            small = pcbnew.ZONE(b)
+            small.SetLayer(big.GetFirstLayer())
+            small.SetNet(big.GetNet())
+            small.SetAssignedPriority(9)
+            small.SetIslandRemovalMode(pcbnew.ISLAND_REMOVAL_MODE_NEVER)
+            small.AddPolygon(pcbnew.VECTOR_VECTOR2I([pcbnew.VECTOR2I(c.x + x * r, c.y + y * r) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
+            b.Add(small)
+            pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+            b.Save(new)
+            small.UnFill()
+            b.Save(old)
+            self.assertEqual(check_board.stale_zones(new, new), [])
+            self.assertEqual(len(check_board.stale_zones(old, new)), 1)
 
     def test_unrouted_board_defects(self):
         """配線前のネットの入れ替わりと、条件式を間違えたルール。"""
