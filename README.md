@@ -2,7 +2,7 @@
 
 KiCad の基板設計を、仕様から製造データの出力まで Claude Code と進めるためのテンプレート。設計と検査は Claude が行い、人間は**工程ごとの承認**と**発注**を担当する。
 
-> **作成中**: 工程ごとのスキル（`/phase0`〜`/phase8`）と CI はまだない。設計は `docs/design/template_design.md` を参照。
+> **作成中**: 工程ごとのスキル（`/phase0`〜`/phase8`）はまだない。設計は `docs/design/template_design.md` を参照。
 
 ## 対象
 
@@ -41,7 +41,8 @@ KiCad の基板設計を、仕様から製造データの出力まで Claude Cod
 | `agent_docs/project/` | この基板の仕様、計画、進捗、設計判断、計算書 |
 | `hardware/` | KiCad プロジェクトと部品表 |
 | `fab/` | 製造データ |
-| `scripts/` | 環境確認、自動配線など |
+| `scripts/` | 環境確認、検査、自動配線など。検査は `check_all.py` でまとめて実行できる |
+| `.github/workflows/` | PR ごとに検査し、回路図と基板の画像を作る |
 
 ## 注意
 

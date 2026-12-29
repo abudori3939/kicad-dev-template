@@ -5,8 +5,8 @@
 ## PR の本文
 
 - この工程で決めたことと、ユーザーに判断してほしい点
-- 回路図や基板の画像。ブランチに置いた画像を、GitHub の URL（末尾に `?raw=true`）で貼る
-- 実行した検査のコマンドと結果。警告を残すなら理由
+- 回路図や基板の画像（`python3 scripts/export_review.py` で出す）。ブランチに置いた画像を、GitHub の URL（末尾に `?raw=true`）で貼る
+- `python3 scripts/check_all.py` などの検査結果。警告を残すなら理由
 - お手本との差分表（`agent_docs/kicad/parts.md`）
 - 自分で選んだこと、前提、確認できていないこと
 

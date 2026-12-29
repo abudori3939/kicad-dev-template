@@ -156,5 +156,66 @@ class Format(unittest.TestCase):
                 self.assertIn('(project "a"', h.read())
 
 
+
+class Connections(unittest.TestCase):
+    NETS = {"/pwr/VIN": {"U1.1", "C1.1"}, "GND": {"U1.2", "C1.2"}, "Net-(U1-FB)": {"U1.3", "R1.1"}, "unconnected-(U1-PG-Pad4)": {"U1.4"}}
+    WANT = {"nets": {"VIN": ["U1.1", "C1.1"], "GND": ["U1.2", "C1.2"], "~fb": ["U1.3", "R1.1"]}, "no_connect": ["U1.4"]}
+
+    def compare(self, nets=None, want_nets=None):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        from check_schematic import compare
+        return " | ".join(compare({**self.WANT, "nets": want_nets or self.WANT["nets"]}, nets or self.NETS))
+
+    def test_match(self):
+        self.assertEqual(self.compare(), "")
+
+    def test_differences(self):
+        n = self.NETS
+        self.assertIn("分かれている", self.compare({**n, "GND": {"U1.2"}, "X": {"C1.2"}}))
+        self.assertIn("意図にないピンがつながっている", self.compare({"VIN": {"U1.1", "C1.1", "U1.2", "C1.2"}, "Net-(U1-FB)": n["Net-(U1-FB)"], "unconnected-(x)": {"U1.4"}}))
+        self.assertIn("回路図にないピン R1.1", self.compare({**n, "Net-(U1-FB)": {"U1.3"}}))
+        self.assertIn("回路図での名前", self.compare({**{k: v for k, v in n.items() if k != "GND"}, "GNDA": n["GND"]}))
+        self.assertIn("R9.1（A）が意図に", self.compare({**n, "A": {"R9.1", "R9.2"}}))
+        self.assertIn("未接続のはず", self.compare({**n, "unconnected-(U1-PG-Pad4)": set(), "PG": {"U1.4", "R9.1"}}))
+        self.assertIn("両方にある", self.compare(want_nets={**self.WANT["nets"], "Y": ["U1.1"]}))
+
+
+class Board(unittest.TestCase):
+    """0.5mm のクラスに、0.25mm の配線を 1 本置いた基板。回路図は置かない。"""
+
+    def setUp(self):
+        import pcbnew
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.pcb = os.path.join(self.tmp.name, "b.kicad_pcb")
+        b = pcbnew.CreateEmptyBoard()
+        net = pcbnew.NETINFO_ITEM(b, "VM")
+        b.Add(net)
+        for y, w in ((10, 0.5), (20, 0.25)):
+            t = pcbnew.PCB_TRACK(b)
+            t.SetStart(pcbnew.VECTOR2I_MM(10, y))
+            t.SetEnd(pcbnew.VECTOR2I_MM(30, y))
+            t.SetWidth(pcbnew.FromMM(w))
+            t.SetNet(net)
+            b.Add(t)
+        b.Save(self.pcb)
+        with open(os.path.join(self.tmp.name, "b.kicad_pro"), "w") as f:
+            json.dump({"net_settings": {"classes": [{"name": "Default", "track_width": 0.5, "priority": 2147483647}]}}, f)
+
+    def check(self, exceptions):
+        conf = os.path.join(self.tmp.name, "checks.json")
+        with open(conf, "w") as f:
+            json.dump({"routed": False, "width_exceptions": exceptions}, f)
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts/check_board.py"), self.pcb, "--config", conf], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)  # 回路図がないので DRC は必ず NG
+        self.assertIn("一致を確認できない", r.stdout)
+        return r.stdout
+
+    def test_width(self):
+        self.assertIn("VM: 0.5mm 必要だが、1 本が細い（最小 0.25mm）", self.check([]))
+        self.assertIn("線幅: OK", self.check([{"net": "VM", "min_width": 0.25, "reason": "狭い"}]))
+        self.assertIn("理由がない", self.check([{"net": "VM", "min_width": 0.25}]))
+
+
 if __name__ == "__main__":
     unittest.main()

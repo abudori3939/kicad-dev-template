@@ -66,4 +66,5 @@
 
 - GitHub の準備: `agent_docs/common/remote_setup.md`
 - テンプレート自体の不満や改善: `agent_docs/common/upstream_feedback.md`
+- 検査をまとめて実行: `python3 scripts/check_all.py`（CI でも動く）
 - hook とスクリプトのテスト: `python3 -m unittest discover tests`
