@@ -50,7 +50,7 @@ def main(argv):
     fix = "--fix" in argv
     files = [a for a in argv if a != "--fix"]
     if not files:
-        out = subprocess.run(["git", "-C", ROOT, "ls-files", "--cached", "--others", "--exclude-standard", "*.kicad_sch", "*.kicad_pcb"], capture_output=True, text=True, check=True).stdout
+        out = subprocess.run(["git", "-C", ROOT, "-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard", "*.kicad_sch", "*.kicad_pcb"], capture_output=True, text=True, check=True).stdout
         files = [os.path.join(ROOT, f) for f in sorted(set(out.splitlines()))]
         files = [f for f in files if os.path.exists(f)]
     bad = 0

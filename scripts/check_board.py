@@ -54,17 +54,20 @@ def check_copy(pcb, tmp):
 
 
 def zone_areas(pcb):
-    """{(銅箔面の ID, 層): (ネット名, 塗られた面積 mm2)}"""
+    """{(ネット名, 層): 塗られた面積の合計 mm2}。ティアドロップの ID は読み込むたびに変わるので、個別には比べない。"""
     import pcbnew
-    board = pcbnew.LoadBoard(pcb)
-    return {(z.m_Uuid.AsString(), board.GetLayerName(layer)): (z.GetNetname(), z.GetFilledPolysList(layer).Area() / 1e12)
-            for z in board.Zones() if not z.GetIsRuleArea() for layer in z.GetLayerSet().CuStack()}
+    board, areas = pcbnew.LoadBoard(pcb), collections.Counter()
+    for z in board.Zones():
+        if not z.GetIsRuleArea():
+            for layer in z.GetLayerSet().CuStack():
+                areas[(z.GetNetname(), board.GetLayerName(layer))] += z.GetFilledPolysList(layer).Area() / 1e12
+    return areas
 
 
 def stale_zones(pcb, refilled):
     before, after = zone_areas(pcb), zone_areas(refilled)
-    return [f"銅箔面 {net}（{key[1]}）が古い。KiCad で塗り直して保存する（保存済み {before.get(key, ('', 0))[1]:.1f}mm2、塗り直すと {area:.1f}mm2）"
-            for key, (net, area) in after.items() if abs(area - before.get(key, ("", 0))[1]) > max(0.1, 0.01 * area)]
+    return [f"銅箔面 {net}（{layer}）が古い。KiCad で塗り直して保存する（保存済み {before[net, layer]:.1f}mm2、塗り直すと {area:.1f}mm2）"
+            for (net, layer), area in sorted(after.items()) if abs(area - before[net, layer]) > max(0.1, 0.01 * area)]
 
 
 def drc(pcb, routed, tmp):

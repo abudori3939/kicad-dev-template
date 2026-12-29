@@ -75,8 +75,8 @@ def run(args):
     # Freerouting が設定を書き換えることがあるので、毎回書き直す
     with open(os.path.join(USER_DATA, "freerouting.json"), "w", encoding="utf-8") as f:
         json.dump(OPT_OUT, f)
-    with heavy():
-        return subprocess.call([EXE, *args, "--usage_and_diagnostic_data.disable_analytics=true", "--user_data_path=" + USER_DATA])
+    with heavy() as fds:
+        return subprocess.call([EXE, *args, "--usage_and_diagnostic_data.disable_analytics=true", "--user_data_path=" + USER_DATA], pass_fds=fds)
 
 
 def main(argv):

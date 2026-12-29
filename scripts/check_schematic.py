@@ -21,7 +21,8 @@ import xml.etree.ElementTree as ET
 
 from kicad_common import HARDWARE, classify, cli, ignored, load_json, report
 
-# 設定で無効にしたり、警告に下げたりしてはいけない検査
+# 設定で無効にしたり、警告に下げたりしてはいけない検査。
+# pin_to_pin は、GPIO を電源につなぐだけでも警告になるので、重大度は KiCad の判定に従う
 CRITICAL = {
     "pin_not_connected", "pin_to_pin", "power_pin_not_driven", "pin_not_driven", "label_dangling", "wire_dangling",
     "no_connect_connected", "duplicate_reference", "unannotated", "hier_label_mismatch", "different_unit_net",
@@ -35,7 +36,7 @@ def erc(sch, tmp):
     if code or not os.path.exists(out):
         return report("ERC", ["実行できない: " + log.strip()[-300:]])
     d = load_json(out)
-    errors, warnings = classify([v for s in d["sheets"] for v in s["violations"]], CRITICAL)
+    errors, warnings = classify([v for s in d["sheets"] for v in s["violations"]], CRITICAL - {"pin_to_pin"})
     return report("ERC", ignored(d, CRITICAL) + errors, warnings)
 
 
@@ -99,9 +100,12 @@ def overlaps(pdf):
                 w = min(a[2], b[2]) - max(a[0], b[0])
                 h = min(a[3], b[3]) - max(a[1], b[1])
                 # 行間の余白どうしの重なりは数えない。縦書きの行は横に並ぶので、幅で判断する
+                # 「1」や「IN1」のような短い文字は横書きでも縦長になり、向きが分からないので、両方向で判断する
+                half_w, half_h = 0.5 * min(a[2] - a[0], b[2] - b[0]), 0.5 * min(a[3] - a[1], b[3] - b[1])
+                short = min(len(a[4]), len(b[4])) <= 3
                 vertical = all(t[3] - t[1] > t[2] - t[0] for t in (a, b))
-                min_w = 0.5 * min(a[2] - a[0], b[2] - b[0]) if vertical else 1
-                min_h = 1 if vertical else 0.5 * min(a[3] - a[1], b[3] - b[1])
+                min_w = half_w if short or vertical else 1
+                min_h = half_h if short or not vertical else 1
                 if w > min_w and h > min_h:
                     hits.append(f"{page} ページ目: 「{a[4]}」と「{b[4]}」")
     return hits

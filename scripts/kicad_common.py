@@ -16,7 +16,8 @@ FREE_MB_FOR = (3000, 6000)  # 1 つ目、2 つ目を始めるのに必要な空�
 WAIT_SECONDS = 600
 MEMORY_LIMIT = 8 << 30  # 1 プロセスの上限。異常に増え続けたら、そのプロセスだけを失敗させる
 RUN_SECONDS = 300
-SLOTS = os.path.join(tempfile.gettempdir(), f"kicad-dev-template-{getattr(os, 'getuid', lambda: 'user')()}")
+# TMPDIR が違う端末どうしでも、同じ枠を使う
+SLOTS = os.path.join("/tmp" if os.name == "posix" else tempfile.gettempdir(), f"kicad-dev-template-{getattr(os, 'getuid', lambda: 'user')()}")
 
 
 def free_mb():
@@ -44,7 +45,10 @@ def try_lock(f):
 
 @contextlib.contextmanager
 def heavy():
-    """重い処理の順番を待つ。入れ子にしない。空きメモリが分からない OS では 1 つずつ動かす。"""
+    """重い処理の順番を待つ。入れ子にしない。空きメモリが分からない OS では 1 つずつ動かす。
+
+    返す値は、起動するプロセスの pass_fds に渡す。呼び出し元だけが強制終了しても、そのプロセスが終わるまで枠が埋まる。
+    """
     os.makedirs(SLOTS, mode=0o700, exist_ok=True)
     deadline, held = time.monotonic() + WAIT_SECONDS, None
     try:
@@ -61,7 +65,7 @@ def heavy():
                 if time.monotonic() > deadline:
                     raise TimeoutError(f"{WAIT_SECONDS} 秒待っても KiCad を動かせない（空きメモリ {free}MB）。ほかの処理を終えてからやり直す")
                 time.sleep(0.2)
-        yield
+        yield (held.fileno(),) if os.name == "posix" else ()
     finally:
         if held:
             held.close()
@@ -79,8 +83,8 @@ def cli(*args):
     """kicad-cli を英語表示で実行し、(終了コード, 出力) を返す。"""
     env = {**os.environ, "LC_ALL": "C", "LANG": "C", "LANGUAGE": "en"}
     try:
-        with heavy():
-            r = subprocess.run(["kicad-cli", *args], capture_output=True, text=True, env=env, timeout=RUN_SECONDS,
+        with heavy() as fds:
+            r = subprocess.run(["kicad-cli", *args], capture_output=True, text=True, env=env, timeout=RUN_SECONDS, pass_fds=fds,
                                preexec_fn=limit_memory if os.name == "posix" else None)
     except (subprocess.TimeoutExpired, TimeoutError) as e:
         return 1, str(e)

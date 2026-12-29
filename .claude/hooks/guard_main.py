@@ -57,17 +57,21 @@ def check_edit(path, cwd):
         block("main では編集できません。" + USE_BRANCH)
 
 
+def strip_heredocs(command):
+    """heredoc の本文は実行されない（PR 本文の中の git push などに反応しないため）"""
+    return re.sub(
+        r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)??[ \t]*\2(?=\W|$)",
+        r"\3", command, flags=re.S,
+    )
+
+
 def split_commands(command, outputs=None):
     """シェルのコマンド列を、単純コマンドごとの単語リストに分ける。
 
     引用符を外し、コメント・リダイレクト・heredoc の本文は除く。
     outputs にリストを渡すと、(コマンドの番号, 出力先) を追加する。
     """
-    # heredoc の本文は実行されない（PR 本文の中の git push などに反応しないため）
-    command = re.sub(
-        r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)??[ \t]*\2(?=\W|$)",
-        r"\3", command, flags=re.S,
-    )
+    command = strip_heredocs(command)
     commands, words = [], []
     word, quote, is_target = None, None, False  # word=None は単語の外、is_target はリダイレクト先
     operator = ""

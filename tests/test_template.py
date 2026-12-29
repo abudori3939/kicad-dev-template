@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -86,7 +87,10 @@ class KicadLock(HookCase):
                   "cp -t hw bak/a.kicad_sch", "sed -Ei s/a/b/ hw/a.kicad_sch", "perl -0pi -e s/a/b/ hw/a.kicad_sch",
                   "sudo cp bak/a.kicad_sch hw/", "timeout 5 cp bak/a.kicad_sch hw/", "bash -c 'cp bak/a.kicad_sch hw/'",
                   "python3 draw.py hw/a.kicad_sch", "python3 -c \"open('hw/a.kicad_sch','w')\"", "find . -name '*.kicad_sch' -delete",
-                  "find hw -name '*.kicad_sch' | xargs sed -i s/a/b/", "kicad-cli sch upgrade hw/a.kicad_sch",
+                  "find hw -name '*.kicad_sch' | xargs sed -i s/a/b/", "gh pr checkout 3", "git checkout nowhere",
+                  "find hw -name '*.kicad_sch' | while read f; do sed -i s/a/b/ \"$f\"; done",
+                  'for f in $(ls hw/*.kicad_sch); do sed -i s/a/b/ "$f"; done', "if true; then F=hw/a.kicad_sch; cp x $F; fi",
+                  "python3 - <<'EOF'\nopen('hw/a.kicad_sch','w').write('x')\nEOF", "kicad-cli sch upgrade hw/a.kicad_sch",
                   "git switch main && git switch -c next main", "git checkout -- hw", "git restore .", "git restore hw/a.kicad_sch",
                   "git pull", "git stash pop", "git mv hw old", "git rm hw/a.kicad_sch", "git apply x.patch"):
             self.assertTrue(self.blocked(c), c)
@@ -95,7 +99,8 @@ class KicadLock(HookCase):
         self.touch("hw/~a.kicad_sch.lck")
         for c in ("cp hw/a.kicad_sch /tmp/", "cat hw/a.kicad_sch", "grep x hw/*.kicad_sch > /tmp/x", "sed -n 1p hw/a.kicad_sch",
                   "kicad-cli sch erc -o /tmp/r hw/a.kicad_sch", "kicad-cli sch export pdf -o /tmp/a.pdf hw/a.kicad_sch",
-                  'T=$(mktemp -d); rm -rf "$T"', "rm -rf other", "cp bak/b.txt hw/", "find . -name '*.pyc' -delete",
+                  'T=$(mktemp -d); rm -rf "$T"', 'T=$(mktemp -d); cp hw/a.kicad_sch "$T"; rm -rf "$T"',
+                  "python3 - <<'EOF'\nprint(open('hw/a.kicad_sch').read())\nEOF", 'cd "$X" && cat hw/a.kicad_sch', "gh pr view 3", "rm -rf other", "cp bak/b.txt hw/", "find . -name '*.pyc' -delete",
                   "python3 -m unittest discover tests", "git status", "git add hw/a.kicad_sch", "git commit -m 'git pull hw/a.kicad_sch'",
                   "git switch -c next", "git switch same", "git switch -c next same", "git restore --staged README.md",
                   "git checkout -- README.md", "git reset", "git reset HEAD README.md", "git stash show", "git stash list",
@@ -112,6 +117,21 @@ class KicadLock(HookCase):
             self.assertTrue(self.blocked(c), c)
             self.assertFalse(self.blocked("git switch changed"))
         self.assertFalse(self.blocked("git reset --hard"))
+
+    def test_japanese_name_and_remote_branch(self):
+        self.touch("hw/電源.kicad_sch")
+        self.git("add", ".")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "z")
+        self.git("branch", "before")
+        with open(os.path.join(self.dir, "hw/電源.kicad_sch"), "w") as f:
+            f.write("changed")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "w")
+        self.git("update-ref", "refs/remotes/origin/remoteonly", "before")
+        self.git("update-ref", "refs/remotes/origin/samehere", "HEAD")
+        self.touch("hw/~電源.kicad_sch.lck")
+        for c in ("git switch before", "git checkout remoteonly", "git switch remoteonly"):
+            self.assertTrue(self.blocked(c), c)
+        self.assertFalse(self.blocked("git checkout samehere"))
 
     def test_project_window_only(self):
         self.touch("hw/~a.kicad_pro.lck")
@@ -136,6 +156,26 @@ class Load(unittest.TestCase):
         self.assertEqual(self.most_at_once(4000), 1, "メモリの少ない PC")
         self.assertEqual(self.most_at_once(None), 1, "空きメモリが分からない OS")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX のみ")
+    def test_slot_is_kept_while_child_survives(self):
+        code = ("import sys, subprocess; sys.path.insert(0, sys.argv[1]); import kicad_common as k; k.SLOTS = sys.argv[2]\n"
+                "k.free_mb = lambda: 4000\nwith k.heavy() as fds:\n p = subprocess.Popen(['sleep', '30'], pass_fds=fds); print(p.pid, flush=True); p.wait()")
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import kicad_common as k
+        with tempfile.TemporaryDirectory() as d:
+            parent = subprocess.Popen([sys.executable, "-c", code, os.path.join(ROOT, "scripts"), d], stdout=subprocess.PIPE, text=True)
+            child = int(parent.stdout.readline())
+            parent.kill()
+            parent.wait()
+            parent.stdout.close()
+            with open(os.path.join(d, "slot0"), "a") as f:
+                self.assertFalse(k.try_lock(f))
+                os.kill(child, 9)
+                deadline = time.monotonic() + 5
+                while not k.try_lock(f):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.05)
+
     def test_waits_when_memory_is_short(self):
         sys.path.insert(0, os.path.join(ROOT, "scripts"))
         import kicad_common as k
@@ -148,10 +188,14 @@ class Load(unittest.TestCase):
         sys.path.insert(0, HOOKS)
         from guard_kicad_lock import parallel_kicad
         for c in ("for f in *.kicad_pcb; do kicad-cli pcb drc $f & done; wait", "ls *.kicad_pcb | xargs -P4 -I{} kicad-cli pcb drc {}",
-                  "ls | xargs -P 8 -n1 kicad-cli pcb drc", "(kicad-cli sch erc a.kicad_sch) &"):
+                  "ls | xargs -P 8 -n1 kicad-cli pcb drc", "(kicad-cli sch erc a.kicad_sch) &",
+                  "kicad-cli sch erc a & kicad-cli sch erc b", "bash -c 'kicad-cli sch erc a & kicad-cli sch erc b & wait'",
+                  "ls | xargs -P4 -I{} sh -c 'kicad-cli pcb drc {}'"):
             self.assertTrue(parallel_kicad(c), c)
         for c in ("kicad-cli pcb drc a.kicad_pcb > /dev/null 2>&1", "kicad-cli sch erc a.kicad_sch && kicad-cli pcb drc a.kicad_pcb",
-                  "python3 scripts/check_all.py & wait", "kicad-cli version &> log", "sleep 1 & wait"):
+                  "python3 scripts/check_all.py & wait", "kicad-cli version &> log", "sleep 1 & wait",
+                  'git commit -m "Run kicad-cli in parallel & safely"', 'grep -rn "parallel" scripts | grep kicad-cli',
+                  "cat > a.md <<'EOF'\nkicad-cli a & kicad-cli b &\nEOF", "gh pr create --body 'kicad-cli & parallel'"):
             self.assertFalse(parallel_kicad(c), c)
 
 
@@ -316,13 +360,15 @@ class Vertical(unittest.TestCase):
         sys.path.insert(0, os.path.join(ROOT, "scripts"))
         import check_schematic as c
         def hits(*boxes):
-            page = "".join('<word xMin="%s" yMin="%s" xMax="%s" yMax="%s">t</word>' % b for b in boxes)
+            page = "".join('<word xMin="%s" yMin="%s" xMax="%s" yMax="%s">%s</word>' % (*b[:4], b[4] if len(b) > 4 else "LONG") for b in boxes)
             with unittest.mock.patch.object(c.subprocess, "run", return_value=unittest.mock.Mock(stdout=f"<page>{page}</page>")):
                 return len(c.overlaps("x"))
         self.assertEqual(hits((0, 0, 30, 9), (0, 7, 30, 16)), 0, "横書きの行間")
         self.assertEqual(hits((0, 0, 9, 30), (7, 0, 16, 30)), 0, "縦書きの行間")
         self.assertEqual(hits((0, 0, 30, 9), (20, 1, 50, 10)), 1)
         self.assertEqual(hits((0, 0, 9, 30), (1, 20, 10, 50)), 1)
+        self.assertEqual(hits((0, 0, 7, 9, "IN1"), (0, 7, 7, 16, "IN2")), 0, "横書きの短い文字の行間")
+        self.assertEqual(hits((0, 0, 7, 9, "IN1"), (2, 1, 9, 10, "IN2")), 1)
 
 
 class Projects(unittest.TestCase):

@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from guard_main import split_commands, strip_prefix  # noqa: E402
+from guard_main import PREFIXES, split_commands, strip_heredocs, strip_prefix  # noqa: E402
 
 KICAD_EXT = (".kicad_sch", ".kicad_pcb", ".kicad_pro", ".kicad_sym", ".kicad_mod")
 SKIP_DIRS = {".git", ".tools", "node_modules", "build"}
@@ -26,6 +26,9 @@ READERS = {
     "basename", "dirname", "realpath", "readlink", "gh", "export", "read", "strings", "tree",
 }
 COPIERS = {"cp", "install", "rsync", "ln", "mv"}
+KICAD = {"kicad-cli", "eeschema", "pcbnew", "freerouting-cli"}
+# コード中の、書き込みらしい語
+WRITES = re.compile(r"""["'][wax]b?\+?["']|write|[Ss]ave|copy|replace|rename|remove|unlink|move|truncate""")
 INTERPRETERS = {"python", "python3", "node", "ruby", "perl", "bash", "sh", "zsh"}
 HELP = "KiCad で保存して閉じてもらってください。KiCad が異常終了して残ったロックなら、ユーザーに確認してから削除します。"
 
@@ -63,7 +66,7 @@ def open_files(root):
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+    return subprocess.run(["git", "-C", cwd, "-c", "core.quotepath=false", *args], capture_output=True, text=True)
 
 
 class Blocked(Exception):
@@ -74,14 +77,24 @@ class Guard:
     def __init__(self, project):
         self.root = os.path.realpath(project)
         self.open = open_files(self.root)
+        self.text = ""
 
     def hit(self, files):
         files = sorted(set(files))
         if files:
             raise Blocked("、".join(os.path.relpath(f, self.root) for f in files))
 
-    def expand(self, word, cwd, variables):
-        """単語が指すパスの一覧。変数を解決できなければ、名前だけで開いているファイルと照らす。"""
+    def directory(self, word, cwd, variables):
+        """cd や git -C の行き先。分からなければ元の場所とみなす。"""
+        paths = self.expand(word, cwd, variables, guess=False)
+        return paths[0] if paths else cwd
+
+    def expand(self, word, cwd, variables, guess=True):
+        """単語が指すパスの一覧。
+
+        変数を解決できなければ、名前で開いているファイルと照らす。名前も分からないときは、
+        コマンドが KiCad ファイルに触れているなら、開いているファイルかもしれないとみなす。
+        """
         words = [word]
         for name, values in variables.items():
             pattern = re.compile(r"\$(?:%s\b|\{%s\})" % (name, name))
@@ -91,7 +104,10 @@ class Guard:
             w = os.path.expanduser(os.path.expandvars(w))
             if "$" in w or "`" in w:
                 name = os.path.basename(w)
-                paths += [f for f in self.open if "$" not in name and name and fnmatch.fnmatch(os.path.basename(f), name)]
+                if guess and "$" not in name and "`" not in name:
+                    paths += [f for f in self.open if name and fnmatch.fnmatch(os.path.basename(f), name)]
+                elif guess and ".kicad_" in self.text:
+                    paths += self.open
                 continue
             full = os.path.join(cwd, w)
             paths += [os.path.realpath(p) for p in (glob.glob(full) if glob.has_magic(w) else []) or [full]]
@@ -102,9 +118,19 @@ class Guard:
         return [f for f in self.open for p in paths if f == p or f.startswith(p.rstrip("/") + "/")]
 
     def command(self, command, cwd):
+        self.text = command
+        # python3 - <<EOF のように、標準入力から渡すコード
+        if re.search(r"\b(%s)\b[^\n|;]*<<" % "|".join(INTERPRETERS), command):
+            kept = set(strip_heredocs(command).splitlines())
+            body = "\n".join(line for line in command.splitlines() if line not in kept)
+            if WRITES.search(body):
+                self.hit(f for f in self.open if os.path.basename(f) in body)
         outputs, variables, previous = [], {}, cwd
-        for i, words in enumerate(split_commands(command, outputs)):
-            words = strip_prefix(self.assign(words, variables))
+        commands = split_commands(command, outputs)
+        for i, words in enumerate(commands):
+            while words and words[0] in PREFIXES:
+                words = words[1:]
+            words = strip_prefix(self.assign(words, variables, commands[i + 1] if i + 1 < len(commands) else []))
             words = strip_wrappers(words)
             for n, target in outputs:
                 if n == i:
@@ -115,7 +141,7 @@ class Guard:
             if name == "for" and len(args) > 2 and args[1] == "in":
                 variables[args[0]] = args[2:]
             elif name == "cd":
-                new = previous if args[-1:] == ["-"] else (self.expand(args[-1], cwd, variables) or [cwd])[0] if args else cwd
+                new = previous if args[-1:] == ["-"] else self.directory(args[-1], cwd, variables) if args else cwd
                 cwd, previous = new, cwd
             elif name == "git":
                 self.git(args, cwd, variables)
@@ -123,9 +149,12 @@ class Guard:
                 self.simple(name, args, cwd, variables, command)
 
     @staticmethod
-    def assign(words, variables):
+    def assign(words, variables, following):
         while words and (m := re.match(r"(\w+)=(.*)", words[0], re.S)):
-            variables[m[1]] = [m[2]] if m[2] != "$" else ["${UNKNOWN}"]  # $(...) は中身が分からない
+            if m[2] != "$":
+                variables[m[1]] = [m[2]]
+            else:  # $(...) の中身は分からない。mktemp なら、開いているファイルではない
+                variables[m[1]] = ["/dev/null/mktemp"] if following[:1] == ["mktemp"] else ["${UNKNOWN}"]
             words = words[1:]
         return words
 
@@ -133,7 +162,9 @@ class Guard:
         plain = [a for a in args if not a.startswith("-")]
         paths = [p for a in plain for p in self.expand(a, cwd, variables)]
         exact = set(paths) & set(self.open)
-        if name in COPIERS:
+        if name == "gh" and plain[:2] == ["pr", "checkout"]:
+            self.hit(f for f in self.open if not f.endswith(".kicad_pro"))
+        elif name in COPIERS:
             self.copy(name, args, cwd, variables)
         elif name in ("rm", "rmdir", "shred", "unlink"):
             self.hit(self.under(paths))
@@ -160,8 +191,8 @@ class Guard:
             own = os.path.join(self.root, "scripts") + os.sep
             if paths and paths[0].startswith(own):
                 return
-            code = " ".join(args)
-            self.hit(exact | {f for f in self.open if os.path.basename(f) in code})
+            code = " ".join(args) if any(a in ("-c", "-e") for a in args) else ""
+            self.hit(exact | {f for f in self.open if os.path.basename(f) in code and WRITES.search(code)})
         else:
             self.hit(exact)
 
@@ -216,7 +247,7 @@ class Guard:
     def git(self, args, cwd, variables):
         while args and args[0].startswith("-"):
             if args[0] == "-C" and len(args) > 1:
-                cwd = (self.expand(args[1], cwd, variables) or [cwd])[0]
+                cwd = self.directory(args[1], cwd, variables)
             args = args[2:] if args[0] in ("-C", "-c", "--git-dir", "--work-tree") else args[1:]
         if not args or not os.path.isdir(cwd):
             return
@@ -233,10 +264,16 @@ class Guard:
             return [f for f in self.under([p for w in words for p in self.expand(w, cwd, variables)]) if f in files]
 
         def differs(ref):
-            """ref の内容にすると変わるファイル。ref が分からなければ、すべて変わるとみなす。"""
+            """ref の内容にすると変わるファイル。リモートにしかないブランチも調べ、分からなければすべて変わるとみなす。"""
             r = git(top, "diff", "--name-only", ref, "--", *files)
+            if r.returncode:
+                r = git(top, "diff", "--name-only", "origin/" + ref, "--", *files)
             changed = {os.path.join(top, n) for n in r.stdout.splitlines()}
             return files if r.returncode else [f for f in files if f in changed]
+
+        def is_file(word):
+            return any(os.path.exists(p) for p in self.expand(word, cwd, variables)) and git(
+                top, "rev-parse", "--verify", "-q", word + "^{commit}").returncode != 0
 
         if sub in ("switch", "checkout"):
             if paths is not None:
@@ -244,7 +281,7 @@ class Guard:
             new = [i for i, a in enumerate(args) if a in ("-c", "-C", "--create", "--force-create", "-b", "-B", "--orphan")]
             if new:
                 refs = [a for a in args[new[0] + 2:] if not a.startswith("-")]
-            elif sub == "checkout" and plain and git(top, "rev-parse", "--verify", "-q", plain[0] + "^{commit}").returncode:
+            elif sub == "checkout" and plain and is_file(plain[0]):
                 return self.hit(touched(plain))
             elif sub == "checkout" and len(plain) > 1:
                 return self.hit(touched(plain[1:]))
@@ -303,15 +340,40 @@ def reads_only(name, args):
     return name in READERS
 
 
+def command_name(text):
+    words = strip_wrappers(strip_prefix(text.split()))
+    return os.path.basename(words[0]) if words else ""
+
+
 def parallel_kicad(command):
     """kicad-cli などを、数を制限せずに同時に起動するコマンドか。
 
     1 つで約 1.5GB 使うため、並べると PC が操作不能になる。scripts/ の検査は自分で順番を待つので対象外。
     """
-    outside = re.sub(r"'[^']*'|\"[^\"]*\"", " ", command)
-    background = re.search(r"(?<![&>|<])&(?![&>\d])", outside)
-    fan_out = re.search(r"\bxargs\b[^|;\n]*\s(-P|--max-procs)|\bparallel\b", command)
-    return bool((background or fan_out) and re.search(r"\b(kicad-cli|eeschema|pcbnew|freerouting-cli)\b", command))
+    for words in split_commands(command):
+        words = strip_wrappers(strip_prefix(words))
+        name, args = (os.path.basename(words[0]), words[1:]) if words else ("", [])
+        mentions = any(re.search(r"\b%s\b" % k, a) for a in args for k in KICAD)
+        if mentions and (name == "parallel" or (name == "xargs" and any(a.startswith(("-P", "--max-procs")) for a in args))):
+            return True
+        if mentions and name in ("bash", "sh", "zsh") and any(re.fullmatch(r"-\w*c", a) for a in args):
+            if any(parallel_kicad(a) for a in args if not a.startswith("-")):
+                return True
+    # 引用符の中と、リダイレクトの & を除いてから、& で裏に回されるコマンドを調べる
+    plain = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", "q", strip_heredocs(command))
+    plain = re.sub(r"\d*>&\d*-?|&>>?|<&\d*", " ", plain)
+    parts = re.split(r"(&&|\|\||[;\n|&()])", plain)
+    for i, op in enumerate(parts):
+        if op != "&":
+            continue
+        depth = 0
+        for part in reversed(parts[:i]):  # 直前のひとまとまり（括弧の中も含む）をさかのぼる
+            depth += (part == ")") - (part == "(")
+            if depth < 0 or (depth == 0 and part in (";", "\n", "&")):
+                break
+            if command_name(part) in KICAD:
+                return True
+    return False
 
 
 def main():
