@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """回路図と基板のファイル形式が、使用中の KiCad の最新形式か調べる。
 
-  python3 scripts/check_format.py [--fix] [ファイル...]   省略時は Git で管理しているすべて
+  python3 scripts/check_format.py [--fix] [ファイル...]   省略時はリポジトリのすべて
 
 古い形式のままだと、KiCad で開いたときに警告が出る。--fix は KiCad 自身に変換させる。
 終了コード: 0 = 最新、1 = 古い形式、変換の失敗、または KiCad で開いている
@@ -16,6 +16,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, ".claude", "hooks"))
 from guard_kicad_lock import locked  # noqa: E402
+from kicad_common import cli  # noqa: E402
 
 KIND = {".kicad_sch": "sch", ".kicad_pcb": "pcb"}
 
@@ -41,8 +42,7 @@ def latest(path):
             shutil.copy(os.path.join(src, f), d)
     tmp = os.path.join(d, os.path.basename(path))
     shutil.copy(path, tmp)
-    r = subprocess.run(["kicad-cli", KIND[os.path.splitext(path)[1]], "upgrade", tmp], capture_output=True, text=True)
-    ok = r.returncode == 0 and projects(tmp) == projects(path)
+    ok = cli(KIND[os.path.splitext(path)[1]], "upgrade", tmp)[0] == 0 and projects(tmp) == projects(path)
     return (version(tmp) if ok else None), tmp
 
 
@@ -50,8 +50,9 @@ def main(argv):
     fix = "--fix" in argv
     files = [a for a in argv if a != "--fix"]
     if not files:
-        out = subprocess.run(["git", "-C", ROOT, "ls-files", "*.kicad_sch", "*.kicad_pcb"], capture_output=True, text=True, check=True).stdout
-        files = [os.path.join(ROOT, f) for f in out.splitlines()]
+        out = subprocess.run(["git", "-C", ROOT, "-c", "core.quotepath=false", "ls-files", "--cached", "--others", "--exclude-standard", "*.kicad_sch", "*.kicad_pcb"], capture_output=True, text=True, check=True).stdout
+        files = [os.path.join(ROOT, f) for f in sorted(set(out.splitlines()))]
+        files = [f for f in files if os.path.exists(f)]
     bad = 0
     for f in files:
         new, tmp = latest(f)

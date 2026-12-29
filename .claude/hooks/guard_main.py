@@ -57,24 +57,32 @@ def check_edit(path, cwd):
         block("main では編集できません。" + USE_BRANCH)
 
 
-def split_commands(command):
-    """シェルのコマンド列を、単純コマンドごとの単語リストに分ける。
-
-    引用符を外し、コメント・リダイレクト・heredoc の本文は除く。
-    """
-    # heredoc の本文は実行されない（PR 本文の中の git push などに反応しないため）
-    command = re.sub(
+def strip_heredocs(command):
+    """heredoc の本文は実行されない（PR 本文の中の git push などに反応しないため）"""
+    return re.sub(
         r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(?:.*?\n)??[ \t]*\2(?=\W|$)",
         r"\3", command, flags=re.S,
     )
+
+
+def split_commands(command, outputs=None):
+    """シェルのコマンド列を、単純コマンドごとの単語リストに分ける。
+
+    引用符を外し、コメント・リダイレクト・heredoc の本文は除く。
+    outputs にリストを渡すと、(コマンドの番号, 出力先) を追加する。
+    """
+    command = strip_heredocs(command)
     commands, words = [], []
     word, quote, is_target = None, None, False  # word=None は単語の外、is_target はリダイレクト先
+    operator = ""
 
     def end_word():
         nonlocal word, is_target
         if word is not None:
             if not is_target:
                 words.append(word)
+            elif outputs is not None and ">" in operator:
+                outputs.append((len(commands), word))
             word, is_target = None, False
 
     i = 0
@@ -103,7 +111,8 @@ def split_commands(command):
             if word is not None and word.isdigit():
                 word = None  # 2> の 2
             end_word()
-            i += re.match(r"&?[<>]+[&|]?", command[i:]).end() - 1
+            operator = re.match(r"&?[<>]+[&|]?", command[i:])[0]
+            i += len(operator) - 1
             is_target = command[i + 1:i + 2] != "("
         elif c in SEPARATORS:
             end_word()

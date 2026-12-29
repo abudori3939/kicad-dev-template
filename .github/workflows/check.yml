@@ -1,0 +1,35 @@
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  kicad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: kicad/kicad:10.0.9
+      options: --user root
+    steps:
+      - name: 追加のツールを入れる
+        run: apt-get update && apt-get install -y --no-install-recommends git poppler-utils
+      - uses: actions/checkout@v7
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: hook とスクリプトのテスト
+        run: python3 -m unittest discover tests
+      - name: 回路図と基板の検査
+        run: python3 scripts/check_all.py
+      - name: レビュー用の画像を作る
+        if: always()
+        run: python3 scripts/export_review.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: review
+          path: build/review/
+          if-no-files-found: ignore
