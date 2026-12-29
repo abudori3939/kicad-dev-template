@@ -3,13 +3,12 @@
 
   python3 scripts/export_review.py
 """
-import glob
 import os
 import shutil
 import subprocess
 import sys
 
-from kicad_common import HARDWARE, ROOT, cli
+from kicad_common import ROOT, cli, find_project
 
 OUT = os.path.join(ROOT, "build", "review")
 
@@ -17,9 +16,13 @@ OUT = os.path.join(ROOT, "build", "review")
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
     os.makedirs(OUT)
+    base, problems = find_project()
+    if problems:
+        print("\n".join("エラー: " + p for p in problems))
+        return 1
     failed = False
-    for project in glob.glob(os.path.join(HARDWARE, "*.kicad_pro")):
-        base, name = os.path.splitext(project)[0], os.path.splitext(os.path.basename(project))[0]
+    if base:
+        name = os.path.basename(base)
         if os.path.exists(base + ".kicad_sch"):
             pdf = os.path.join(OUT, name + ".pdf")
             code, log = cli("sch", "export", "pdf", "-o", pdf, base + ".kicad_sch")

@@ -1,10 +1,14 @@
 """hook と環境確認のテスト。実行: python3 -m unittest discover tests"""
+import contextlib
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOOKS = os.path.join(ROOT, ".claude", "hooks")
@@ -41,31 +45,79 @@ class HookCase(unittest.TestCase):
 
 
 class KicadLock(HookCase):
+    """a.kicad_sch を KiCad で開いている状態。sub/c.kicad_sch はその下位シート。"""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.dir, "hw/sub"))
+        os.makedirs(os.path.join(self.dir, "bak/hw"))
+        os.makedirs(os.path.join(self.dir, "other"))
+        for n in ("hw/a.kicad_pcb", "hw/sub/c.kicad_sch", "bak/hw/a.kicad_sch", "bak/a.kicad_sch", "bak/b.txt", "README.md"):
+            self.touch(n)
+        self.git("add", ".")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "y")
+        self.git("branch", "same")
+
     def blocked(self, command):
         return self.hook("guard_kicad_lock.py", "Bash", command=command)
 
-    def test_without_lock_everything_passes(self):
-        self.assertFalse(self.blocked("cp x hw/a.kicad_sch && git switch main"))
-        self.assertFalse(self.hook("guard_kicad_lock.py", "Edit", file_path="hw/a.kicad_sch"))
+    def edit(self, path, tool="Edit"):
+        return self.hook("guard_kicad_lock.py", tool, file_path=path)
 
-    def test_open_schematic(self):
+    def test_without_lock_everything_passes(self):
+        self.assertFalse(self.blocked("cp x hw/a.kicad_sch && git switch main && rm -rf hw"))
+        self.assertFalse(self.edit("hw/a.kicad_sch"))
+
+    def test_edit(self):
         self.touch("hw/~a.kicad_sch.lck")
-        self.assertTrue(self.hook("guard_kicad_lock.py", "Edit", file_path=os.path.join(self.dir, "hw/a.kicad_sch")))
-        self.assertTrue(self.hook("guard_kicad_lock.py", "Write", file_path="hw/a.kicad_sch"))
-        self.assertFalse(self.hook("guard_kicad_lock.py", "Edit", file_path="hw/b.kicad_sch"))
-        for c in ("cp /tmp/a.kicad_sch hw/a.kicad_sch", "cp /tmp/a.kicad_sch hw/", "cp /tmp/a.kicad_sch /tmp/b.png hw",
-                  "cd hw && sed -i s/a/b/ a.kicad_sch", "mv hw/a.kicad_sch old", "rm -rf hw",
-                  "git switch main", "git stash", "git pull"):
+        self.assertTrue(self.edit(os.path.join(self.dir, "hw/a.kicad_sch")))
+        self.assertTrue(self.edit("hw/a.kicad_sch", "Write"))
+        self.assertTrue(self.edit("hw/sub/c.kicad_sch"), "下位シート")
+        self.assertFalse(self.edit("hw/a.kicad_pcb"))
+        self.assertFalse(self.edit("bak/a.kicad_sch"))
+
+    def test_blocked_commands(self):
+        self.touch("hw/~a.kicad_sch.lck")
+        for c in ("cp bak/a.kicad_sch hw/a.kicad_sch", "cp bak/a.kicad_sch hw/", "cd hw && sed -i s/a/b/ a.kicad_sch",
+                  "cat > hw/a.kicad_sch <<'EOF'\nx\nEOF", "sed s/a/b/ bak/a.kicad_sch > hw/a.kicad_sch", "echo x >> hw/sub/c.kicad_sch",
+                  "echo x | tee hw/a.kicad_sch", "rm hw/*.kicad_sch", "cp bak/*.kicad_sch hw/", "sed -i s/a/b/ hw/*.kicad_sch",
+                  'for f in hw/*.kicad_sch; do sed -i s/a/b/ "$f"; done', "F=hw/a.kicad_sch; cp bak/a.kicad_sch $F",
+                  "cp bak/a.kicad_sch $UNKNOWN_DIR/a.kicad_sch", "mv hw old", "rm -rf hw", "cp -r bak/hw .", "rsync -a bak/hw/ hw/",
+                  "cp -t hw bak/a.kicad_sch", "sed -Ei s/a/b/ hw/a.kicad_sch", "perl -0pi -e s/a/b/ hw/a.kicad_sch",
+                  "sudo cp bak/a.kicad_sch hw/", "timeout 5 cp bak/a.kicad_sch hw/", "bash -c 'cp bak/a.kicad_sch hw/'",
+                  "python3 draw.py hw/a.kicad_sch", "python3 -c \"open('hw/a.kicad_sch','w')\"", "find . -name '*.kicad_sch' -delete",
+                  "find hw -name '*.kicad_sch' | xargs sed -i s/a/b/", "kicad-cli sch upgrade hw/a.kicad_sch",
+                  "git switch main && git switch -c next main", "git checkout -- hw", "git restore .", "git restore hw/a.kicad_sch",
+                  "git pull", "git stash pop", "git mv hw old", "git rm hw/a.kicad_sch", "git apply x.patch"):
             self.assertTrue(self.blocked(c), c)
-        for c in ("cp hw/a.kicad_sch /tmp/", "cat hw/a.kicad_sch", "kicad-cli sch erc hw/a.kicad_sch",
-                  "sed -n 1p hw/a.kicad_sch", "cp /tmp/b.kicad_sch hw/", "git status", "git switch -c next",
-                  "git stash list", "git commit -m 'git pull'"):
+
+    def test_allowed_commands(self):
+        self.touch("hw/~a.kicad_sch.lck")
+        for c in ("cp hw/a.kicad_sch /tmp/", "cat hw/a.kicad_sch", "grep x hw/*.kicad_sch > /tmp/x", "sed -n 1p hw/a.kicad_sch",
+                  "kicad-cli sch erc -o /tmp/r hw/a.kicad_sch", "kicad-cli sch export pdf -o /tmp/a.pdf hw/a.kicad_sch",
+                  'T=$(mktemp -d); rm -rf "$T"', "rm -rf other", "cp bak/b.txt hw/", "find . -name '*.pyc' -delete",
+                  "python3 -m unittest discover tests", "git status", "git add hw/a.kicad_sch", "git commit -m 'git pull hw/a.kicad_sch'",
+                  "git switch -c next", "git switch same", "git switch -c next same", "git restore --staged README.md",
+                  "git checkout -- README.md", "git reset", "git reset HEAD README.md", "git stash show", "git stash list",
+                  "git merge --abort", "git -C /tmp switch main", "cp hw/a.kicad_sch other/", "mv other elsewhere"):
             self.assertFalse(self.blocked(c), c)
+
+    def test_git_blocks_only_when_open_files_change(self):
+        with open(os.path.join(self.dir, "hw/a.kicad_sch"), "w") as f:
+            f.write("changed")
+        self.git("switch", "-qc", "changed")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "z")
+        self.touch("hw/~a.kicad_sch.lck")
+        for c in ("git switch same", "git switch -c next same", "git checkout same", "git reset --hard same", f"git -C {self.dir} switch same"):
+            self.assertTrue(self.blocked(c), c)
+            self.assertFalse(self.blocked("git switch changed"))
+        self.assertFalse(self.blocked("git reset --hard"))
 
     def test_project_window_only(self):
         self.touch("hw/~a.kicad_pro.lck")
         self.assertTrue(self.blocked("cp x hw/a.kicad_pro"))
         self.assertFalse(self.blocked("git switch main"))
+        self.assertFalse(self.edit("hw/a.kicad_sch"))
 
 
 class GuardMain(HookCase):
@@ -202,19 +254,142 @@ class Board(unittest.TestCase):
         with open(os.path.join(self.tmp.name, "b.kicad_pro"), "w") as f:
             json.dump({"net_settings": {"classes": [{"name": "Default", "track_width": 0.5, "priority": 2147483647}]}}, f)
 
-    def check(self, exceptions):
-        conf = os.path.join(self.tmp.name, "checks.json")
-        with open(conf, "w") as f:
-            json.dump({"routed": False, "width_exceptions": exceptions}, f)
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts/check_board.py"), self.pcb, "--config", conf], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)  # 回路図がないので DRC は必ず NG
-        self.assertIn("一致を確認できない", r.stdout)
-        return r.stdout
+    def widths(self, exceptions):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_board
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            check_board.widths(self.pcb, exceptions)
+        return out.getvalue()
 
     def test_width(self):
-        self.assertIn("VM: 0.5mm 必要だが、1 本が細い（最小 0.25mm）", self.check([]))
-        self.assertIn("線幅: OK", self.check([{"net": "VM", "min_width": 0.25, "reason": "狭い"}]))
-        self.assertIn("理由がない", self.check([{"net": "VM", "min_width": 0.25}]))
+        self.assertIn("VM: 0.5mm 必要だが、1 本が細い（最小 0.25mm）", self.widths([]))
+        self.assertIn("線幅: OK", self.widths([{"net": "VM", "min_width": 0.25, "reason": "狭い"}]))
+        self.assertIn("理由がない", self.widths([{"net": "VM", "min_width": 0.25}]))
+
+    def test_without_schematic(self):
+        conf = os.path.join(self.tmp.name, "checks.json")
+        with open(conf, "w") as f:
+            json.dump({"routed": False, "width_exceptions": []}, f)
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts/check_board.py"), self.pcb, "--config", conf], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("一致を確認できない", r.stdout)
+
+
+class Vertical(unittest.TestCase):
+    def test_overlap_direction(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_schematic as c
+        def hits(*boxes):
+            page = "".join('<word xMin="%s" yMin="%s" xMax="%s" yMax="%s">t</word>' % b for b in boxes)
+            with unittest.mock.patch.object(c.subprocess, "run", return_value=unittest.mock.Mock(stdout=f"<page>{page}</page>")):
+                return len(c.overlaps("x"))
+        self.assertEqual(hits((0, 0, 30, 9), (0, 7, 30, 16)), 0, "横書きの行間")
+        self.assertEqual(hits((0, 0, 9, 30), (7, 0, 16, 30)), 0, "縦書きの行間")
+        self.assertEqual(hits((0, 0, 30, 9), (20, 1, 50, 10)), 1)
+        self.assertEqual(hits((0, 0, 9, 30), (1, 20, 10, 50)), 1)
+
+
+class Projects(unittest.TestCase):
+    def check(self, *files):
+        import kicad_common as k
+        with tempfile.TemporaryDirectory() as d:
+            for f in files:
+                os.makedirs(os.path.dirname(os.path.join(d, f)) or d, exist_ok=True)
+                open(os.path.join(d, f), "w").close()
+            with unittest.mock.patch.object(k, "HARDWARE", d):
+                base, problems = k.find_project()
+                return base and os.path.basename(base), len(problems)
+
+    def test_layouts(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        self.assertEqual(self.check("lib/x.kicad_sch"), (None, 0))
+        self.assertEqual(self.check("m.kicad_pro", "m.kicad_sch", "m.kicad_pcb", "sub/power.kicad_sch"), ("m", 0))
+        self.assertEqual(self.check("motor/m.kicad_pro", "motor/m.kicad_sch"), (None, 1))
+        self.assertEqual(self.check("m.kicad_pro", "m.kicad_sch", "board.kicad_pcb"), ("m", 1))
+        self.assertEqual(self.check("m.kicad_sch"), (None, 1))
+
+
+DEMO = "/usr/share/kicad/demos/pic_programmer"
+
+
+@unittest.skipUnless(os.path.isdir(DEMO), "KiCad のデモがない")
+class BrokenBoards(unittest.TestCase):
+    """正しい基板を 1 か所ずつ壊し、検出できるか調べる。"""
+
+    def drc(self, change=None, rules=None, project=None, routed=True):
+        import pcbnew
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_board
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, "p")
+            shutil.copytree(DEMO, d)
+            pcb = os.path.join(d, "pic_programmer.kicad_pcb")
+            if change:
+                b = pcbnew.LoadBoard(pcb)
+                change(b)
+                b.Save(pcb)
+            if rules:
+                with open(os.path.join(d, "pic_programmer.kicad_dru"), "w") as f:
+                    f.write(rules)
+            if project:
+                path = os.path.join(d, "pic_programmer.kicad_pro")
+                with open(path) as f:
+                    conf = json.load(f)
+                project(conf["board"]["design_settings"])
+                with open(path, "w") as f:
+                    json.dump(conf, f)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = check_board.drc(pcb, routed, tempfile.mkdtemp(dir=tmp))
+            return code, out.getvalue()
+
+    GOOD_RULES = '(version 1)\n(rule "a" (constraint track_width (min 0.1mm)))\n'
+
+    def assertErrors(self, out, *patterns):
+        for p in patterns:
+            self.assertRegex(out, "(?m)^  エラー: .*" + p)
+
+    def test_good_board(self):
+        code, out = self.drc(rules=self.GOOD_RULES)
+        self.assertEqual(code, 0, out)
+
+    def test_routed_board_defects(self):
+        """部品の欠落、塗り忘れ、括弧の足りないルール、短絡検査の無効化。"""
+        def change(b):
+            b.Delete(b.FindFootprintByReference("C9"))
+            for z in b.Zones():
+                z.UnFill()
+
+        def off(settings):
+            settings["rule_severities"]["shorting_items"] = "ignore"
+        code, out = self.drc(change, self.GOOD_RULES[:-2] + "\n", off)
+        self.assertEqual(code, 1)
+        self.assertErrors(out, "missing_footprint.*C9", "銅箔面 GND", "独自の設計ルールが使われていない", "重要な検査 shorting_items")
+
+    def test_unrouted_board_defects(self):
+        """配線前のネットの入れ替わりと、条件式を間違えたルール。"""
+        def swap(b):
+            for t in list(b.GetTracks()):
+                b.Delete(t)
+            p, q = b.FindFootprintByReference("C1").Pads()
+            n = p.GetNet()
+            p.SetNet(q.GetNet())
+            q.SetNet(n)
+        code, out = self.drc(swap, self.GOOD_RULES.replace("(min 0.1mm))", '(min 0.1mm)) (condition "A.Foo ==== 3")'), routed=False)
+        self.assertEqual(code, 1)
+        self.assertErrors(out, "net_conflict", "独自の設計ルールが使われていない")
+        self.assertNotRegex(out, "エラー: .*unconnected_items")
+
+
+class Exclusions(unittest.TestCase):
+    def test_reason_is_required(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        from kicad_common import classify
+        v = {"type": "courtyards_overlap", "description": "d", "items": [], "severity": "error", "excluded": True}
+        self.assertEqual([len(x) for x in classify([v], set())], [1, 0])
+        self.assertEqual([len(x) for x in classify([{**v, "comment": "意図どおり"}], set())], [0, 1])
+        self.assertEqual([len(x) for x in classify([{**v, "excluded": False, "severity": "warning"}], {"courtyards_overlap"})], [1, 0])
 
 
 if __name__ == "__main__":

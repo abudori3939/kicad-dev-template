@@ -11,36 +11,102 @@
 """
 import argparse
 import collections
+import concurrent.futures
 import os
+import re
+import shutil
 import sys
 import tempfile
 
-from kicad_common import HARDWARE, cli, load_json, report, violations
+from kicad_common import HARDWARE, classify, cli, ignored, load_json, report
+
+# 設定で無効にしたり、警告に下げたりしてはいけない検査
+CRITICAL = {
+    "shorting_items", "clearance", "tracks_crossing", "zones_intersect", "creepage", "hole_clearance", "hole_to_hole",
+    "copper_edge_clearance", "courtyards_overlap", "solder_mask_bridge", "annular_width", "drill_out_of_range", "track_width",
+    "unconnected_items", "invalid_outline", "items_not_allowed",
+    "missing_footprint", "extra_footprint", "net_conflict", "footprint_symbol_mismatch",
+}
+# 必ず違反するルール。報告されなければ、.kicad_dru が読まれていない
+PROBE = """
+(rule "check_dru_probe" (severity error)
+  (constraint assertion "A.Type == 'nothing'") (condition "A.Type == 'Footprint'"))
+"""
+
+
+def run_drc(pcb, out, *options):
+    """(結果, 出力)。実行できなければ結果は None。"""
+    code, log = cli("pcb", "drc", "--format", "json", "--severity-all", "-o", out, *options, pcb)
+    return (load_json(out) if code == 0 and os.path.exists(out) else None), log
+
+
+def check_copy(pcb, tmp):
+    """一時コピーで塗り直して保存し、独自ルールの有効性も確かめる。(コピー, DRC の結果) を返す。"""
+    base, name = os.path.splitext(pcb)[0], os.path.splitext(os.path.basename(pcb))[0]
+    for ext in (".kicad_pcb", ".kicad_pro", ".kicad_dru"):
+        if os.path.exists(base + ext):
+            shutil.copy(base + ext, os.path.join(tmp, name + ext))
+    copy, rules = os.path.join(tmp, name + ".kicad_pcb"), os.path.join(tmp, name + ".kicad_dru")
+    if os.path.exists(rules):
+        with open(rules, "a", encoding="utf-8") as f:
+            f.write(PROBE)
+    return copy, run_drc(copy, os.path.join(tmp, "copy.json"), "--refill-zones", "--save-board")[0]
+
+
+def zone_areas(pcb):
+    """{(銅箔面の ID, 層): (ネット名, 塗られた面積 mm2)}"""
+    import pcbnew
+    board = pcbnew.LoadBoard(pcb)
+    return {(z.m_Uuid.AsString(), board.GetLayerName(layer)): (z.GetNetname(), z.GetFilledPolysList(layer).Area() / 1e12)
+            for z in board.Zones() if not z.GetIsRuleArea() for layer in z.GetLayerSet().CuStack()}
+
+
+def stale_zones(pcb, refilled):
+    before, after = zone_areas(pcb), zone_areas(refilled)
+    return [f"銅箔面 {net}（{key[1]}）が古い。KiCad で塗り直して保存する（保存済み {before.get(key, ('', 0))[1]:.1f}mm2、塗り直すと {area:.1f}mm2）"
+            for key, (net, area) in after.items() if abs(area - before.get(key, ("", 0))[1]) > max(0.1, 0.01 * area)]
 
 
 def drc(pcb, routed, tmp):
-    sch = os.path.splitext(pcb)[0] + ".kicad_sch"
-    errors, out = [], os.path.join(tmp, "drc.json")
-    if not os.path.exists(sch):
-        errors.append(f"{os.path.basename(sch)} がないため、回路図との一致を確認できない")
-    code, log = cli("pcb", "drc", "--format", "json", "--severity-all", "--schematic-parity", "--refill-zones", "-o", out, pcb)
-    if code or not os.path.exists(out):
-        return report("DRC", errors + ["実行できない: " + log.strip()[-300:]])
+    base = os.path.splitext(pcb)[0]
+    errors, warnings = [], []
+    if not os.path.exists(base + ".kicad_sch"):
+        errors.append(f"{os.path.basename(base)}.kicad_sch がないため、回路図との一致を確認できない")
+    os.mkdir(os.path.join(tmp, "copy"))
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        # 製造データは保存済みの状態から作られるので、塗り直す前と後の両方を調べる
+        saved = pool.submit(run_drc, pcb, os.path.join(tmp, "saved.json"), "--schematic-parity")
+        refilled = pool.submit(run_drc, pcb, os.path.join(tmp, "refilled.json"), "--refill-zones")
+        copied = pool.submit(check_copy, pcb, os.path.join(tmp, "copy"))
+    (d, log), (d2, log2), (copy, probe) = saved.result(), refilled.result(), copied.result()
+    if d is None or d2 is None or probe is None:
+        return report("DRC", errors + ["実行できない: " + (log + log2).strip()[-300:]])
     # 一致検査に失敗しても、KiCad は不一致 0 件として終わる
     # KiCad の表示言語を設定で固定していると、英語にならないことがある
     failures = ("Failed to fetch schematic netlist", "requires a fully annotated schematic", "ネットリストの取得に失敗", "完全なアノテーションが必要")
     if any(f in log for f in failures):
         errors.append("回路図との一致検査が実行されていない（回路図がないか、部品番号が未確定）")
-    d = load_json(out)
-    found = d["violations"] + d["schematic_parity"]
-    errors += violations(v for v in found if v["severity"] == "error")
-    warnings = violations(v for v in found if v["severity"] == "warning")
-    open_items = ["未配線 " + v for v in violations(d["unconnected_items"])]
+    errors += ignored(d, CRITICAL)
+    for items, always in ((d["schematic_parity"], True), (d["violations"] + d2["violations"], False)):
+        e, w = classify(items, CRITICAL, always)
+        errors += e
+        warnings += w
+    open_items, w = classify(d["unconnected_items"] + d2["unconnected_items"], CRITICAL, True)
+    warnings += w
+    if os.path.exists(base + ".kicad_dru"):
+        if not re.search(r"\(footprint ", open(pcb, encoding="utf-8").read()):
+            warnings.append("部品がないため、.kicad_dru が有効か確認できない")
+        elif not any("check_dru_probe" in v["description"] for v in probe["violations"]):
+            errors.append(".kicad_dru に誤りがあり、独自の設計ルールが使われていない。KiCad の基板の設定で構文を確認する")
+    stale = stale_zones(pcb, copy)
+    open_items = list(dict.fromkeys(open_items))
     if routed:
-        errors += open_items
-    elif open_items:
-        warnings.append(f"未配線 {len(open_items)} 件（配線工程の前なので許容）")
-    return report("DRC", errors, warnings)
+        errors += open_items + stale
+    else:
+        warnings += stale
+        if open_items:
+            warnings.append(f"未配線 {len(open_items)} 件（配線工程の前なので許容）")
+    return report("DRC", list(dict.fromkeys(errors)), list(dict.fromkeys(warnings)))
 
 
 def class_width(name, classes):

@@ -19,7 +19,14 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from kicad_common import HARDWARE, cli, load_json, report, violations
+from kicad_common import HARDWARE, classify, cli, ignored, load_json, report
+
+# 設定で無効にしたり、警告に下げたりしてはいけない検査
+CRITICAL = {
+    "pin_not_connected", "pin_to_pin", "power_pin_not_driven", "pin_not_driven", "label_dangling", "wire_dangling",
+    "no_connect_connected", "duplicate_reference", "unannotated", "hier_label_mismatch", "different_unit_net",
+    "bus_to_net_conflict", "missing_power_pin",
+}
 
 
 def erc(sch, tmp):
@@ -27,9 +34,9 @@ def erc(sch, tmp):
     code, log = cli("sch", "erc", "--format", "json", "--severity-all", "-o", out, sch)
     if code or not os.path.exists(out):
         return report("ERC", ["実行できない: " + log.strip()[-300:]])
-    found = [v for s in load_json(out)["sheets"] for v in s["violations"]]
-    return report("ERC", violations(v for v in found if v["severity"] == "error"),
-                  violations(v for v in found if v["severity"] == "warning"))
+    d = load_json(out)
+    errors, warnings = classify([v for s in d["sheets"] for v in s["violations"]], CRITICAL)
+    return report("ERC", ignored(d, CRITICAL) + errors, warnings)
 
 
 def compare(want, nets):
@@ -91,8 +98,11 @@ def overlaps(pdf):
             for b in words[i + 1:]:
                 w = min(a[2], b[2]) - max(a[0], b[0])
                 h = min(a[3], b[3]) - max(a[1], b[1])
-                # 行間の余白どうしの重なりは数えない
-                if w > 1 and h > 0.5 * min(a[3] - a[1], b[3] - b[1]):
+                # 行間の余白どうしの重なりは数えない。縦書きの行は横に並ぶので、幅で判断する
+                vertical = all(t[3] - t[1] > t[2] - t[0] for t in (a, b))
+                min_w = 0.5 * min(a[2] - a[0], b[2] - b[0]) if vertical else 1
+                min_h = 1 if vertical else 0.5 * min(a[3] - a[1], b[3] - b[1])
+                if w > min_w and h > min_h:
                     hits.append(f"{page} ページ目: 「{a[4]}」と「{b[4]}」")
     return hits
 

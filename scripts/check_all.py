@@ -3,27 +3,21 @@
 
   python3 scripts/check_all.py
 """
-import glob
 import os
 import subprocess
 import sys
 
-from kicad_common import HARDWARE, ROOT
+from kicad_common import ROOT, find_project
 
 
 def main():
-    projects = sorted(glob.glob(os.path.join(HARDWARE, "*.kicad_pro")))
-    if not projects:
-        stray = glob.glob(os.path.join(HARDWARE, "*.kicad_sch")) + glob.glob(os.path.join(HARDWARE, "*.kicad_pcb"))
-        print("hardware/ に .kicad_pro がない" if stray else "hardware/ に KiCad プロジェクトはまだない")
-        return 1 if stray else 0
-    if len(projects) > 1:
-        print("hardware/ に置くプロジェクトは 1 つだけにする")
+    base, problems = find_project()
+    if problems:
+        print("\n".join("エラー: " + p for p in problems))
         return 1
-    base = os.path.splitext(projects[0])[0]
-    if not os.path.exists(base + ".kicad_sch"):
-        print(f"{os.path.basename(base)}.kicad_sch がない")
-        return 1
+    if base is None:
+        print("hardware/ に KiCad プロジェクトはまだない")
+        return 0
     jobs = [["check_format.py"], ["check_schematic.py", base + ".kicad_sch"]]
     if os.path.exists(base + ".kicad_pcb"):
         jobs.append(["check_board.py", base + ".kicad_pcb"])

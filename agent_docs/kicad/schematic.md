@@ -12,6 +12,8 @@
 
 ## 作り方
 
+プロジェクトは `hardware/` の直下に 1 つだけ置く（例: `hardware/motor.kicad_pro`）。回路図と基板は同じ名前にする。
+
 1. 描く前に、意図した接続を `hardware/connections.json` に書く（形式は `scripts/check_schematic.py`）。回路図から逆に作らない。
 2. Claude が 1 シートずつ、部品の配置、配線、注記まで作る。
 3. スクリプトで書いた後は、毎回 `python3 scripts/check_format.py --fix` で KiCad の最新形式にそろえる。形式番号を記憶や見本から書き写しただけにしない。
