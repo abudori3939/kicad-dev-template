@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 
+import check_parts
 from kicad_common import ROOT, find_project
 
 
@@ -17,8 +18,8 @@ def main():
         return 1
     if base is None:
         print("hardware/ に KiCad プロジェクトはまだない")
-        return 0
-    jobs = [["check_format.py"], ["check_schematic.py", base + ".kicad_sch"]]
+        return check_parts.main([]) if check_parts.load() else 0
+    jobs = [["check_format.py"], ["check_parts.py"], ["check_schematic.py", base + ".kicad_sch"]]
     if os.path.exists(base + ".kicad_pcb"):
         jobs.append(["check_board.py", base + ".kicad_pcb"])
     running = [(j, subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", j[0]), *j[1:]],
