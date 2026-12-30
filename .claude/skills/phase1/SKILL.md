@@ -42,7 +42,7 @@ description: 工程 1 と 2。回路ブロック、電源ツリー、主要 IC�
 
 1. KiCad 標準のシンボルとフットプリントを探す。なければ `hardware/lib/` に作り、`hardware/sym-lib-table` と `hardware/fp-lib-table` に `${KIPRJMOD}/lib/…` で登録する。
 2. すべての IC、トランジスタ、コネクタ、極性のある部品について、シンボルのピン番号と名前、フットプリントの寸法と 1 番ピンを、データシートの図と照合する。確かめたページを `checked_pages` に書く。
-3. `python3 scripts/check_parts.py` が OK になるまで直す。
+3. `python3 scripts/check_parts.py` が OK になるまで直す。基板ができた後に戻ってきたときは、先に `agent_docs/common/phase_flow.md` の「前の工程に戻る」に従って `rework_phase` を 1 にする（古い回路図とは比べなくなる）。
 
 ## レビューで頼むこと
 

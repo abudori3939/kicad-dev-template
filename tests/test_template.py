@@ -505,8 +505,8 @@ class Rework(unittest.TestCase):
                     f.write(f"import sys; sys.exit({name!r} in open({os.path.join(d, 'bad')!r}).read())")
             open(os.path.join(d, "b.kicad_pcb"), "w").close()
 
-            def run(phase, bad):
-                for name, text in (("bad", bad), ("checks.json", json.dumps({"rework_phase": phase}))):
+            def run(phase, bad, routed=False):
+                for name, text in (("bad", bad), ("checks.json", json.dumps({"rework_phase": phase, "routed": routed}))):
                     with open(os.path.join(d, name), "w") as f:
                         f.write(text)
                 with unittest.mock.patch.multiple(check_all, ROOT=d, HARDWARE=d, find_project=lambda: (os.path.join(d, "b"), [])), contextlib.redirect_stdout(io.StringIO()):
@@ -514,6 +514,21 @@ class Rework(unittest.TestCase):
             for phase, bad, code in ((None, "check_board", 1), (3, "check_board", 0), (3, "check_schematic", 1), (1, "check_schematic", 0),
                                      (1, "check_parts", 1), (4, "check_board", 1), (None, "", 0), (2, "", 1)):
                 self.assertEqual(run(phase, bad), code, (phase, bad))
+            self.assertEqual((run(1, "", True), run(None, "", True)), (1, 0))
+
+    def test_parts_are_not_compared_in_phase_1(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_parts
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "b.kicad_sch"), "w").close()
+
+            def run(phase):
+                with open(os.path.join(d, "checks.json"), "w") as f:
+                    json.dump({"rework_phase": phase}, f)
+                with unittest.mock.patch.multiple(check_parts, HARDWARE=d, load=lambda: [], find_project=lambda: (os.path.join(d, "b"), []), components=lambda *_: {"R1": {"flags": set()}}), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    return check_parts.main([])
+            self.assertEqual((run(1), run(3), run(None)), (0, 1, 1))
 
 
 class OutdatedFootprints(unittest.TestCase):
@@ -525,10 +540,12 @@ class OutdatedFootprints(unittest.TestCase):
             os.makedirs(os.path.join(d, "lib", "own.pretty"))
             with open(os.path.join(d, "fp-lib-table"), "w") as f:
                 f.write('(fp_lib_table (lib (name "own") (type "KiCad") (uri "${KIPRJMOD}/lib/own.pretty")))')
-            items = [{"type": "lib_footprint_mismatch", "description": f"Footprint 'X' does not match copy in library '{lib}'", "items": [], **more}
+            items = [{"type": "lib_footprint_mismatch", "description": text.format(lib), "items": [], **more}
+                     for text in ("Footprint 'X' does not match copy in library '{}'", "フットプリント 'X' が、ライブラリ '{}' のコピーと一致しません")
                      for lib, more in (("own", {}), ("Resistor_SMD", {}), ("own", {"excluded": True}))]
+            items.append({"type": "lib_footprint_mismatch", "description": "読み取れない文", "items": []})
             with unittest.mock.patch.object(kicad_common, "HARDWARE", d), unittest.mock.patch.object(check_board, "HARDWARE", d):
-                self.assertEqual(len(check_board.outdated_footprints(items)), 1)
+                self.assertEqual(len(check_board.outdated_footprints(items)), 3)
 
 
 class Exclusions(unittest.TestCase):
@@ -710,6 +727,9 @@ class Fab(unittest.TestCase):
                     return export_fab.main()
             self.assertEqual(check({"x": "1"}), 0)
             self.assertEqual(check({"x": "2"}), 1)
+            os.mkdir(os.path.join(out, "gerbers"))
+            self.assertEqual(check({"x": "1"}), 1)
+            os.rmdir(os.path.join(out, "gerbers"))
             os.remove(os.path.join(out, "gerbers.zip"))
             self.assertEqual(check({"x": "1"}), 1)
 

@@ -22,11 +22,15 @@ def main():
     if base is None:
         print("hardware/ に KiCad プロジェクトはまだない")
         return check_parts.main([]) if check_parts.load() else 0
-    phase = load_json(os.path.join(HARDWARE, "checks.json")).get("rework_phase")
+    conf = load_json(os.path.join(HARDWARE, "checks.json"))
+    phase = conf.get("rework_phase")
     if phase not in (None, 1, 3, 4):
         print("エラー: hardware/checks.json の rework_phase は 1、3、4、null のどれか")
         return 1
-    jobs = [["check_format.py"], ["check_parts.py", *(["--table-only"] if phase == 1 else [])], ["check_schematic.py", base + ".kicad_sch"]]
+    if phase and conf.get("routed"):
+        print("エラー: hardware/checks.json の rework_phase と routed が矛盾している。工程 4 以前を直している間は routed を false に、直し終えたら rework_phase を null にする")
+        return 1
+    jobs = [["check_format.py"], ["check_parts.py"], ["check_schematic.py", base + ".kicad_sch"]]
     later = {"check_schematic.py": 3, "check_board.py": 4}
     if os.path.exists(base + ".kicad_pcb"):
         jobs.append(["check_board.py", base + ".kicad_pcb"])

@@ -79,9 +79,12 @@ def outdated_footprints(items):
     """プロジェクトのライブラリと形が違うフットプリント。標準ライブラリは KiCad の版で変わるので、警告のままにする。"""
     errors = []
     for v in items:
-        lib = re.search(r"library '([^']+)'", v["description"])
-        path = library_path("fp", lib[1]) if v["type"] == "lib_footprint_mismatch" and lib and not v.get("excluded") else None
-        if path and os.path.realpath(path).startswith(os.path.realpath(HARDWARE) + os.sep):
+        if v["type"] != "lib_footprint_mismatch" or v.get("excluded"):
+            continue
+        # 説明文は KiCad の表示言語で変わるので、引用符の中だけを見る。読み取れなければ見逃さずにエラーにする
+        names = re.findall(r"'([^']+)'", v["description"])
+        paths = [os.path.realpath(p) for p in (library_path("fp", n) for n in names) if p]
+        if not paths or any(p.startswith(os.path.realpath(HARDWARE) + os.sep) for p in paths):
             errors.append(f"{describe(v)}（ライブラリを直したなら update_board.py --update-footprints で差し替える）")
     return errors
 

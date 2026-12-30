@@ -42,7 +42,8 @@ def digest(path):
 
 def outputs(out):
     """製造データのハッシュ。"""
-    return {f: digest(os.path.join(out, f)) for f in sorted(os.listdir(out)) if f != "manifest.json"}
+    paths = {f: os.path.join(out, f) for f in sorted(os.listdir(out)) if f != "manifest.json"}
+    return {f + ("/" if os.path.isdir(p) else ""): "" if os.path.isdir(p) else digest(p) for f, p in paths.items()}
 
 
 def sources(base):
@@ -133,7 +134,7 @@ def main():
             return 1
         manifest, changed = load_json(os.path.join(out, "manifest.json")), []
         for old, new in ((manifest["sources"], sources(base)), (manifest["outputs"], outputs(out))):
-            changed += sorted(f for f in {*old, *new} if old.get(f) != new.get(f))
+            changed += sorted(f for f in {*old, *new} if f not in old or old.get(f) != new.get(f))
         print("エラー: 出力した後に変わった、消えた、または増えた: " + ", ".join(changed) if changed else "OK: 製造データは今の設計と一致している")
         return 1 if changed else 0
     if git("status", "--porcelain", "--", HARDWARE):

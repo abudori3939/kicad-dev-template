@@ -5,6 +5,8 @@ description: 工程 3。意図した接続を先に書き、働きが読み取�
 
 # 工程 3: 回路図
 
+基板ができた後に戻ってきたときは、先に `agent_docs/common/phase_flow.md` の「前の工程に戻る」に従う。
+
 `agent_docs/common/phase_flow.md` の手順で始めて終える。規則は `agent_docs/kicad/schematic.md` と `parts.md`。成果物は `hardware/<名前>.kicad_pro`、`.kicad_sch`、`hardware/connections.json`。
 
 ## 1. 意図した接続を書く

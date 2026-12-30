@@ -7,7 +7,7 @@ refs は空白区切りで書く（例: "R1 R2"）。同じ部品を使う番号
 assembly は次のどれか: JLCPCB、手リフロー、手はんだ、実装しない。
 alternatives と margin は、該当がなければ「なし」と書く。
 --stock-days を付けると、在庫を確認した日が古い行をエラーにする（製造データを出す前に使う）。
---table-only を付けると、回路図とは比べない。
+--table-only を付けるか、hardware/checks.json の rework_phase が 1 のときは、回路図とは比べない。
 """
 import argparse
 import csv
@@ -17,7 +17,7 @@ import re
 import sys
 import tempfile
 
-from kicad_common import HARDWARE, components, find_project, library_path, report
+from kicad_common import HARDWARE, components, find_project, library_path, load_json, report
 
 CSV = os.path.join(HARDWARE, "parts.csv")
 ASSEMBLY = ("JLCPCB", "手リフロー", "手はんだ", "実装しない")
@@ -119,7 +119,10 @@ def main(argv=None):
     a = p.parse_args(argv)
     rows, (base, problems) = load(), find_project()
     errors, warnings = problems + check_rows(rows, a.stock_days), []
-    if not a.table_only and base and os.path.exists(base + ".kicad_sch"):
+    table_only = a.table_only or load_json(os.path.join(HARDWARE, "checks.json")).get("rework_phase") == 1
+    if table_only:
+        print("  回路図とは比べない（工程 1 で修正中、または --table-only）")
+    elif base and os.path.exists(base + ".kicad_sch"):
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 found, warnings = compare(rows, components(base + ".kicad_sch", tmp))
