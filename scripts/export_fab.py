@@ -76,8 +76,8 @@ def assembly_files(rows, placement, rotation, out):
     write_csv(os.path.join(out, "cpl.csv"), ["Designator", "Mid X", "Mid Y", "Layer", "Rotation"],
               [[ref, placed[ref]["PosX"] + "mm", placed[ref]["PosY"] + "mm", placed[ref]["Side"].capitalize(),
                 f"{jlc_rotation(placed[ref], rotation.get(ref, 0)):g}"] for ref in sorted(wanted & set(placed))])
-    write_csv(os.path.join(out, "manual_parts.csv"), ["refs", "mpn", "manufacturer", "lcsc", "footprint", "assembly"],
-              [[r[k] for k in ("refs", "mpn", "manufacturer", "lcsc", "footprint", "assembly")] for r in rows if r["assembly"] in ("手リフロー", "手はんだ")])
+    write_csv(os.path.join(out, "manual_parts.csv"), ["refs", "mpn", "manufacturer", "lcsc", "footprint", "assembly", "usage"],
+              [[r[k] for k in ("refs", "mpn", "manufacturer", "lcsc", "footprint", "assembly", "usage")] for r in rows if r["assembly"] in ("手リフロー", "手はんだ")])
     return errors
 
 

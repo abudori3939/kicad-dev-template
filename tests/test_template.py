@@ -705,7 +705,9 @@ class Fab(unittest.TestCase):
             with open(os.path.join(d, "cpl.csv")) as f:
                 self.assertEqual(f.read().split()[-2:], ["U1,1.0mm,-2.0mm,Top,90", "U2,1.0mm,-2.0mm,Bottom,270"])
             with open(os.path.join(d, "manual_parts.csv")) as f:
-                self.assertEqual([line.split(",")[0] for line in f.read().split("\n")[1:-1]], ["J1"])
+                text = f.read()
+            self.assertEqual([line.split(",")[0] for line in text.split("\n")[1:-1]], ["J1"])
+            self.assertIn("usage", text.split("\n")[0])
             self.assertEqual(len(export_fab.assembly_files(rows, place[1:], {"J1": 90}, d)), 2)
 
     def test_check_finds_changed_output(self):
