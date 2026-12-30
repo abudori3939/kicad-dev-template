@@ -19,19 +19,22 @@
 
 1 行 = 1 ブランチ = 1 PR。**人間のマージが、その工程の承認になる。** 承認の前に次の工程を始めない。
 
-| 工程 | スキル | 読む規則（`agent_docs/kicad/`） |
-|---|---|---|
-| 0 仕様・設計条件 | `/phase0` | |
-| 1 基本設計、2 部品選定 | `/phase1` | `parts.md` |
-| 3 回路図 | `/phase3` | `schematic.md`、`parts.md` |
-| 4 外形・設計ルール・配置 | `/phase4` | `layout.md` |
-| 5 配線、6 完成レビュー | `/phase5` | `layout.md` |
-| 7 製造データ | `/phase7` | `parts.md` |
-| 8 不具合修正（動かないときだけ） | `/phase8` | 戻る工程のもの |
+| 工程 | 使うスキル | 読む規則（`agent_docs/kicad/`） | 使うスクリプト（`scripts/`） |
+|---|---|---|---|
+| 環境の準備 | `/setup` | | `check_env.py` |
+| 0 仕様・設計条件 | `/phase0` | | |
+| 1 基本設計、2 部品選定 | `/phase1` | `parts.md` | `check_parts.py` |
+| 3 回路図 | `/phase3` | `schematic.md`、`parts.md` | `check_format.py`、`check_schematic.py`、`export_review.py` |
+| 4 外形・設計ルール・配置 | `/phase4` | `layout.md` | `update_board.py`、`check_board.py` |
+| 5 配線、6 完成レビュー | `/phase5` | `layout.md` | `autoroute.py`、`check_board.py` |
+| 7 製造データ | `/phase7` | `parts.md` | `export_fab.py` |
+| 8 不具合修正（動かないときだけ） | `/phase8` | 戻る工程のもの | |
+
+始め方と終わり方は全工程で共通で、`agent_docs/common/phase_flow.md` に従う。**手順はスキルに書いてあるとおりに進め、その場の思いつきで変えない。** 変えたほうがよいと分かったら、`agent_docs/common/upstream_feedback.md` に従って残す。
 
 工程の途中では止まらずに進め、PR とレビュー（`agent_docs/common/pr_review.md`）まで済ませて報告する。
 
-前の工程の決定を変えるときは、理由を ADR（`agent_docs/common/adr_guide.md`）に書き、影響する検査をやり直す。
+前の工程の決定を変えるときは、理由を ADR（`agent_docs/common/adr_guide.md`）に書き、`agent_docs/common/phase_flow.md` の「前の工程に戻る」に従う。
 
 ## 対象の範囲
 
@@ -56,7 +59,7 @@
 - ユーザーはその IC を知らない前提で説明する。
 - 人間が KiCad で直した内容を正とし、全体を再生成して消さない。
 - `main` と、KiCad で開いているファイルは変更しない（hook が止める）。
-- Freerouting は `scripts/freerouting.py` から実行する。
+- Freerouting は `scripts/autoroute.py`（個別の引数が要るときは `scripts/freerouting.py`）から実行する。
 
 ## PC に負荷をかけすぎない
 

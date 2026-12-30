@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""レビュー用に、回路図の PDF と画像、基板の 3D 画像を build/review/ に出す。
+"""レビュー用に、回路図の PDF と画像、基板の 3D 画像と銅箔の画像を build/review/ に出す。
 
   python3 scripts/export_review.py
 """
@@ -36,6 +36,19 @@ def main():
                 code, log = cli("pcb", "render", "--side", side, "-o", png, base + ".kicad_pcb")
                 failed |= code != 0
                 print(log.strip() if code else png)
+            import pcbnew
+            for i in pcbnew.LoadBoard(base + ".kicad_pcb").GetEnabledLayers().CuStack():
+                layer = pcbnew.LayerName(i)
+                stem = os.path.join(OUT, f"{name}_{layer.replace('.', '_')}")
+                code, log = cli("pcb", "export", "pdf", "--mode-single", "--scale", "0", "--layers", layer + ",Edge.Cuts",
+                                "-o", stem + ".pdf", base + ".kicad_pcb")
+                failed |= code != 0
+                if code:
+                    print(log.strip())
+                else:
+                    subprocess.run(["pdftoppm", "-r", "150", "-png", "-singlefile", stem + ".pdf", stem], check=True)
+                    os.remove(stem + ".pdf")
+                    print(stem + ".png")
     return 1 if failed else 0
 
 

@@ -3,9 +3,11 @@ import contextlib
 import glob
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HARDWARE = os.path.join(ROOT, "hardware")
@@ -148,3 +150,47 @@ def find_project():
 def load_json(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def components(sch, tmp):
+    """回路図の部品を {部品番号: 情報} で返す。失敗したら RuntimeError。
+
+    情報: value, footprint, symbol, path（基板の部品と対応づける ID）, fields, flags（dnp など）, pins {ピン番号: ネット名}
+    """
+    out = os.path.join(tmp, "components.xml")
+    code, log = cli("sch", "export", "netlist", "--format", "kicadxml", "-o", out, sch)
+    if code or not os.path.exists(out):
+        raise RuntimeError("ネットリストを出せない: " + log.strip()[-300:])
+    root, parts = ET.parse(out).getroot(), {}
+    for c in root.iter("comp"):
+        lib = c.find("libsource")
+        parts[c.get("ref")] = {
+            "value": c.findtext("value", ""), "footprint": c.findtext("footprint", ""),
+            "symbol": f"{lib.get('lib')}:{lib.get('part')}",
+            "path": c.find("sheetpath").get("tstamps") + c.findtext("tstamps").split()[0],
+            "fields": {f.get("name"): f.text or "" for f in c.iter("field")},
+            "flags": {p.get("name") for p in c.findall("property") if p.get("value") is None}, "pins": {},
+        }
+    sheets = sorted((s.get("name") for s in root.iter("sheet")), key=len, reverse=True)
+    for n in root.iter("net"):
+        # ネットリストでは、シートの区切りの / と、名前に含まれる / の区別が消えている。基板では後者を {slash} と書く
+        prefix = next((s for s in sheets if n.get("name").startswith(s)), "")
+        name = prefix + n.get("name")[len(prefix):].replace("/", "{slash}")
+        for x in n.iter("node"):
+            if x.get("ref") in parts:
+                parts[x.get("ref")]["pins"][x.get("pin")] = name
+    return parts
+
+
+def library_path(kind, name):
+    """ライブラリの場所。kind は "sym" か "fp"。hardware/ の一覧、KiCad 標準の順に探す。なければ None。"""
+    env = {"sym": "SYMBOL", "fp": "FOOTPRINT"}[kind]
+    standard = os.environ.get(f"KICAD10_{env}_DIR", f"/usr/share/kicad/{env.lower()}s")
+    table, found = os.path.join(HARDWARE, f"{kind}-lib-table"), None
+    if os.path.exists(table):
+        with open(table, encoding="utf-8") as f:
+            for m in re.finditer(r'\(name "?([^")]+)"?\).*?\(uri "?([^")]+)"?\)', f.read(), re.S):
+                if m[1] == name:
+                    found = m[2].replace("${KIPRJMOD}", HARDWARE).replace("${KICAD10_%s_DIR}" % env, standard)
+    found = found or os.path.join(standard, name + {"sym": ".kicad_sym", "fp": ".pretty"}[kind])
+    return found if os.path.exists(found) else None

@@ -1,5 +1,6 @@
 """hook と環境確認のテスト。実行: python3 -m unittest discover tests"""
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -493,6 +494,60 @@ class BrokenBoards(unittest.TestCase):
         self.assertNotRegex(out, "エラー: .*unconnected_items")
 
 
+class Rework(unittest.TestCase):
+    def test_later_phases_do_not_count(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_all
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "scripts"))
+            for name in ("check_format", "check_parts", "check_schematic", "check_board"):
+                with open(os.path.join(d, "scripts", name + ".py"), "w") as f:
+                    f.write(f"import sys; sys.exit({name!r} in open({os.path.join(d, 'bad')!r}).read())")
+            open(os.path.join(d, "b.kicad_pcb"), "w").close()
+
+            def run(phase, bad, routed=False):
+                for name, text in (("bad", bad), ("checks.json", json.dumps({"rework_phase": phase, "routed": routed}))):
+                    with open(os.path.join(d, name), "w") as f:
+                        f.write(text)
+                with unittest.mock.patch.multiple(check_all, ROOT=d, HARDWARE=d, find_project=lambda: (os.path.join(d, "b"), [])), contextlib.redirect_stdout(io.StringIO()):
+                    return check_all.main()
+            for phase, bad, code in ((None, "check_board", 1), (3, "check_board", 0), (3, "check_schematic", 1), (1, "check_schematic", 0),
+                                     (1, "check_parts", 1), (4, "check_board", 1), (None, "", 0), (2, "", 1)):
+                self.assertEqual(run(phase, bad), code, (phase, bad))
+            self.assertEqual((run(1, "", True), run(None, "", True)), (1, 0))
+
+    def test_parts_are_not_compared_in_phase_1(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_parts
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "b.kicad_sch"), "w").close()
+
+            def run(phase):
+                with open(os.path.join(d, "checks.json"), "w") as f:
+                    json.dump({"rework_phase": phase}, f)
+                with unittest.mock.patch.multiple(check_parts, HARDWARE=d, load=lambda: [], find_project=lambda: (os.path.join(d, "b"), []), components=lambda *_: {"R1": {"flags": set()}}), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    return check_parts.main([])
+            self.assertEqual((run(1), run(3), run(None)), (0, 1, 1))
+
+
+class OutdatedFootprints(unittest.TestCase):
+    def test_only_project_library_is_an_error(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_board
+        import kicad_common
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "lib", "own.pretty"))
+            with open(os.path.join(d, "fp-lib-table"), "w") as f:
+                f.write('(fp_lib_table (lib (name "own") (type "KiCad") (uri "${KIPRJMOD}/lib/own.pretty")))')
+            items = [{"type": "lib_footprint_mismatch", "description": text.format(lib), "items": [], **more}
+                     for text in ("Footprint 'X' does not match copy in library '{}'", "フットプリント 'X' が、ライブラリ '{}' のコピーと一致しません")
+                     for lib, more in (("own", {}), ("Resistor_SMD", {}), ("own", {"excluded": True}))]
+            items.append({"type": "lib_footprint_mismatch", "description": "読み取れない文", "items": []})
+            with unittest.mock.patch.object(kicad_common, "HARDWARE", d), unittest.mock.patch.object(check_board, "HARDWARE", d):
+                self.assertEqual(len(check_board.outdated_footprints(items)), 3)
+
+
 class Exclusions(unittest.TestCase):
     def test_reason_is_required(self):
         sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -501,6 +556,182 @@ class Exclusions(unittest.TestCase):
         self.assertEqual([len(x) for x in classify([v], set())], [1, 0])
         self.assertEqual([len(x) for x in classify([{**v, "comment": "意図どおり"}], set())], [0, 1])
         self.assertEqual([len(x) for x in classify([{**v, "excluded": False, "severity": "warning"}], {"courtyards_overlap"})], [1, 0])
+
+
+class Parts(unittest.TestCase):
+    ROW = {"refs": "R1 R2", "mpn": "x", "manufacturer": "x", "lcsc": "C1", "basic": "", "symbol": "Device:R", "footprint": "Resistor_SMD:R_0603_1608Metric",
+           "datasheet": "x", "ratings": "x", "usage": "x", "margin": "なし", "alternatives": "なし", "assembly": "JLCPCB", "checked_pages": "1", "stock_checked_on": "2026-01-10"}
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_parts
+        self.m = check_parts
+
+    def rows(self, days=None, **change):
+        return self.m.check_rows([{**self.ROW, **change}], days, datetime.date(2026, 1, 12))
+
+    def test_rows(self):
+        self.assertEqual(self.rows(days=7), [])
+        for change in ({"mpn": ""}, {"refs": ""}, {"refs": "R1-R4"}, {"refs": "R1 R1"}, {"lcsc": ""}, {"assembly": "x"}, {"symbol": "Device:NoSuch"},
+                       {"footprint": "NoLib:R"}, {"stock_checked_on": "1/10"}, {"stock_checked_on": "2027-01-01"}):
+            self.assertEqual(len(self.rows(**change)), 1, change)
+        self.assertEqual(len(self.rows(days=1)), 1)
+        self.assertEqual(self.rows(assembly="手はんだ", lcsc=""), [])
+        self.assertEqual(self.rows(assembly="実装しない", mpn="", lcsc="", stock_checked_on=""), [])
+
+    def test_compare_with_schematic(self):
+        part = {"symbol": "Device:R", "footprint": "Resistor_SMD:R_0603_1608Metric", "flags": set(), "pins": {"1": "A", "2": "B"}}
+        good = {"R1": part, "R2": part, "H1": {**part, "flags": {"exclude_from_bom"}}}
+        compare = lambda parts: self.m.compare([self.ROW], parts)[0]
+        self.assertEqual(len(self.m.compare([self.ROW], {**good, "R2": {**part, "pins": {"1": "A"}}})[1]), 1, "ピンのないパッドは警告")
+        self.assertEqual(compare(good), [])
+        self.assertEqual(len(compare({"R1": part})), 1)
+        for change in ({"footprint": "Resistor_SMD:R_0402_1005Metric"}, {"symbol": "Device:C"}, {"flags": {"dnp"}}, {"pins": {"1": "A", "3": "B"}}):
+            self.assertEqual(len(compare({**good, "R2": {**part, **change}})), 1, change)
+        self.assertEqual(len(compare({**good, "R9": part})), 1)
+
+
+class UpdateBoard(unittest.TestCase):
+    def test_build_update_and_replace(self):
+        import pcbnew
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import check_board
+        import kicad_common
+        import update_board
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.join(tmp, "p")
+            shutil.copytree(DEMO, d)
+            base = os.path.join(d, "pic_programmer")
+            with unittest.mock.patch.object(kicad_common, "HARDWARE", d):
+                parts = kicad_common.components(base + ".kicad_sch", tmp)
+                board = pcbnew.CreateEmptyBoard()
+                log, errors = update_board.apply(board, parts)
+                self.assertEqual((len(log), errors), (len(parts), []))
+                self.assertEqual(update_board.apply(board, parts), ([], []), "2 回目は何も変えない")
+                pcbnew.SaveBoard(base + ".kicad_pcb", board, True)
+                result, _ = check_board.run_drc(base + ".kicad_pcb", os.path.join(tmp, "d.json"), "--schematic-parity")
+                self.assertEqual(result["schematic_parity"], [])
+                # 裏面に置いた部品のフットプリントを替えても、位置と向きと面が変わらない
+                f = board.FindFootprintByReference("R2")
+                f.Flip(f.GetPosition(), pcbnew.FLIP_DIRECTION_TOP_BOTTOM)
+                f.SetPosition(pcbnew.VECTOR2I(1000000, 2000000))
+                f.SetOrientationDegrees(90)
+                before = f.GetPosition().x, f.GetPosition().y, f.GetOrientationDegrees(), f.IsFlipped()
+                parts["R2"]["footprint"] = "Resistor_SMD:R_0603_1608Metric"
+                del parts["C1"]
+                log, errors = update_board.apply(board, parts)
+                f = board.FindFootprintByReference("R2")
+                self.assertEqual(before, (f.GetPosition().x, f.GetPosition().y, f.GetOrientationDegrees(), f.IsFlipped()))
+                self.assertEqual((len(log), len(errors)), (1, 1))
+                self.assertIsNotNone(board.FindFootprintByReference("C1"))
+                self.assertEqual(len(update_board.apply(board, parts, renew=["R3"])[0]), 1)
+                # 旧 R5 を R99 にし、空いた R5 を新しい部品に使う。どちらの順でも、旧 R5 の場所に残るのは R99
+                spot = board.FindFootprintByReference("R5").GetPosition()
+                new = {**parts["R5"], "path": "/11111111-1111-4111-8111-111111111111"}
+                rest = {k: v for k, v in parts.items() if k != "R5"}
+                for changed in ({"R5": new, "R99": parts["R5"], **rest}, {"R99": parts["R5"], "R5": new, **rest}):
+                    path = os.path.join(tmp, "copy.kicad_pcb")
+                    pcbnew.SaveBoard(path, board, True)
+                    copy = pcbnew.LoadBoard(path)
+                    update_board.apply(copy, changed)
+                    self.assertEqual(copy.FindFootprintByReference("R99").GetPosition(), spot)
+                    self.assertNotEqual(copy.FindFootprintByReference("R5").GetPosition(), spot)
+                update_board.apply(board, parts, delete_extra=True)
+                self.assertIsNone(board.FindFootprintByReference("C1"))
+
+
+class Autoroute(unittest.TestCase):
+    @unittest.skipUnless(os.path.isdir(os.path.join(ROOT, ".tools")), "Freerouting が未導入")
+    def test_keeps_existing_tracks(self):
+        import pcbnew
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import autoroute
+        with tempfile.TemporaryDirectory() as tmp:
+            pcb = os.path.join(tmp, "b.kicad_pcb")
+            shutil.copy(os.path.join(DEMO, "pic_programmer.kicad_pro"), os.path.join(tmp, "b.kicad_pro"))
+            b = pcbnew.LoadBoard(os.path.join(DEMO, "pic_programmer.kicad_pcb"))
+            for i, t in enumerate(list(b.GetTracks())):
+                if t.GetNetname() in ("GND", "VCC"):
+                    t.SetLocked(i % 2 == 0)
+                else:
+                    b.Delete(t)
+            kept = {(autoroute.shape(t), t.IsLocked()) for t in b.GetTracks()}
+            pcbnew.SaveBoard(pcb, b, True)
+            code, message = autoroute.route(pcb, [], False, 20)
+            self.assertEqual(code, 0, message)
+            after = {(autoroute.shape(t), t.IsLocked()) for t in pcbnew.LoadBoard(pcb).GetTracks()}
+            self.assertLessEqual(kept, after)
+            self.assertGreater(len(after), len(kept) + 50)
+
+    @unittest.skipUnless(os.path.isdir(os.path.join(ROOT, ".tools")), "Freerouting が未導入")
+    def test_skips_nets_in_several_classes(self):
+        import pcbnew
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import autoroute
+        with tempfile.TemporaryDirectory() as tmp:
+            pcb = os.path.join(tmp, "b.kicad_pcb")
+            with open(os.path.join(DEMO, "pic_programmer.kicad_pro")) as f:
+                project = json.load(f)
+            net = project["net_settings"]
+            net["classes"].append({**next(c for c in net["classes"] if c["name"] == "POWER"), "name": "MOTOR", "priority": 5})
+            net["netclass_patterns"] = [{"netclass": "POWER", "pattern": "VCC"}, {"netclass": "MOTOR", "pattern": "VCC"}, {"netclass": "POWER", "pattern": "GND"}]
+            with open(os.path.join(tmp, "b.kicad_pro"), "w") as f:
+                json.dump(project, f)
+            shutil.copy(os.path.join(DEMO, "pic_programmer.kicad_pcb"), pcb)
+            b = pcbnew.LoadBoard(pcb)
+            for t in list(b.GetTracks()):
+                b.Delete(t)
+            pcbnew.SaveBoard(pcb, b, True)
+            for skip, absent in ((["MOTOR"], {"VCC"}), (["POWER"], {"VCC", "GND"})):
+                shutil.copy(pcb, os.path.join(tmp, "c.kicad_pcb"))
+                shutil.copy(os.path.join(tmp, "b.kicad_pro"), os.path.join(tmp, "c.kicad_pro"))
+                code, message = autoroute.route(os.path.join(tmp, "c.kicad_pcb"), skip, False, 5)
+                self.assertEqual(code, 0, message)
+                nets = {t.GetNetname() for t in pcbnew.LoadBoard(os.path.join(tmp, "c.kicad_pcb")).GetTracks()}
+                self.assertFalse(nets & absent)
+                self.assertTrue(nets)
+
+
+class Fab(unittest.TestCase):
+    def test_assembly_files(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import export_fab
+        turn = lambda side, angle: export_fab.jlc_rotation({"Side": side, "Rot": angle}, 0)
+        self.assertEqual([turn("top", "-45"), turn("bottom", "0"), turn("bottom", "-45"), turn("bottom", "-135")], [315, 180, 225, 315])
+        rows = [{**Parts.ROW, "refs": "U1 U2"}, {**Parts.ROW, "refs": "J1", "assembly": "手はんだ"}, {**Parts.ROW, "refs": "R9", "assembly": "実装しない"}]
+        place = [{"Ref": r, "PosX": "1.0", "PosY": "-2.0", "Rot": "270.0", "Side": s} for r, s in (("U1", "top"), ("U2", "bottom"), ("J1", "top"))]
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(export_fab.assembly_files(rows, place, {"U1": 180}, d), [])
+            with open(os.path.join(d, "cpl.csv")) as f:
+                self.assertEqual(f.read().split()[-2:], ["U1,1.0mm,-2.0mm,Top,90", "U2,1.0mm,-2.0mm,Bottom,270"])
+            with open(os.path.join(d, "manual_parts.csv")) as f:
+                self.assertEqual([line.split(",")[0] for line in f.read().split("\n")[1:-1]], ["J1"])
+            self.assertEqual(len(export_fab.assembly_files(rows, place[1:], {"J1": 90}, d)), 2)
+
+    def test_check_finds_changed_output(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import export_fab
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "fab", "A")
+            os.makedirs(out)
+            for name in ("bom.csv", "gerbers.zip"):
+                with open(os.path.join(out, name), "w") as f:
+                    f.write(name)
+            open(os.path.join(d, "b.kicad_pcb"), "w").close()
+            with open(os.path.join(out, "manifest.json"), "w") as f:
+                json.dump({"sources": {"x": "1"}, "outputs": export_fab.outputs(out)}, f)
+
+            def check(sources):
+                with unittest.mock.patch.multiple(export_fab, ROOT=d, find_project=lambda: (os.path.join(d, "b"), []), sources=lambda _: sources), \
+                        unittest.mock.patch.object(sys, "argv", ["x", "A", "--check"]), contextlib.redirect_stdout(io.StringIO()):
+                    return export_fab.main()
+            self.assertEqual(check({"x": "1"}), 0)
+            self.assertEqual(check({"x": "2"}), 1)
+            os.mkdir(os.path.join(out, "gerbers"))
+            self.assertEqual(check({"x": "1"}), 1)
+            os.rmdir(os.path.join(out, "gerbers"))
+            os.remove(os.path.join(out, "gerbers.zip"))
+            self.assertEqual(check({"x": "1"}), 1)
 
 
 if __name__ == "__main__":
