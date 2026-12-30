@@ -36,7 +36,10 @@ def route(pcb, skip, reroute, passes):
     """pcb を書き換え、(終了コード, 報告) を返す。失敗したら pcb は変えない。"""
     import pcbnew
     board = pcbnew.LoadBoard(pcb)
-    unknown = [c for c in skip if c not in {n.GetNetClassName().split(",")[0] for n in board.GetNetsByNetcode().values()}]
+    # ネットが複数のクラスに属すると、クラス名は「POWER,MOTOR」になる
+    names = {str(n.GetNetname()): n.GetNetClassName() for n in board.GetNetsByNetcode().values() if n.GetNetname()}
+    skipped = {n for n, c in names.items() if set(c.split(",")) & set(skip)}
+    unknown = [c for c in skip if not any(c in x.split(",") for x in names.values())]
     if unknown:
         return 1, "エラー: 使われていないネットクラス: " + ", ".join(unknown)
     if reroute:
@@ -53,10 +56,21 @@ def route(pcb, skip, reroute, passes):
         shutil.copy(os.path.splitext(pcb)[0] + ".kicad_pro", name + ".kicad_pro")
         if not pcbnew.ExportSpecctraDSN(board, name + ".dsn"):
             return 1, "エラー: DSN を出力できない。外形（Edge.Cuts）が閉じているか確認する"
+        # 引数の区切りがカンマなので、カンマを含むクラス名は DSN の中で置き換える
+        with open(name + ".dsn", encoding="utf-8") as f:
+            dsn = f.read()
+        ignore = []
+        for c in sorted({names[n] for n in skipped}):
+            new = "kicad_default" if c == "Default" else c.replace(",", "+")
+            for quote in ("", '"'):
+                dsn = dsn.replace(f"(class {quote}{c}{quote} ", f"(class {quote}{new}{quote} ")
+            ignore.append(new)
+        with open(name + ".dsn", "w", encoding="utf-8") as f:
+            f.write(dsn)
         # DSN だけでは一部の設計ルールが伝わらないので、.kicad_pro と .kicad_pcb も渡す
         args = ["-de", "+".join(name + e for e in (".dsn", ".kicad_pro", ".kicad_pcb")), "-do", name + ".ses", f"--router.autorouter.max_passes={passes}"]
-        if skip:
-            args.append("--router.autorouter.ignore_net_classes=" + ",".join(skip))
+        if ignore:
+            args.append("--router.autorouter.ignore_net_classes=" + ",".join(ignore))
         if freerouting.run(args) or not os.path.exists(name + ".ses"):
             return 1, "エラー: Freerouting が失敗した"
         if not pcbnew.ImportSpecctraSES(board, name + ".ses"):
@@ -65,6 +79,9 @@ def route(pcb, skip, reroute, passes):
     lost = [k for k in kept if k not in now]
     if lost:
         return 1, f"エラー: 固定した配線 {len(lost)} 本が変わったため、取り込まない（{lost[0][0]} など）"
+    extra = sorted({t.GetNetname() for t in board.GetTracks() if t.GetNetname() in skipped and shape(t) not in kept})
+    if extra:
+        return 1, "エラー: 除外したはずのネットが配線されたため、取り込まない: " + ", ".join(extra)
     for t in board.GetTracks():
         if t.m_Uuid.AsString() in temporary:
             t.SetLocked(False)

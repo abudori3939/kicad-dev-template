@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """製造データを fab/<改版>/ に出す。発注は人間が行う。
 
-  python3 scripts/export_fab.py A           出力する
-  python3 scripts/export_fab.py A --check   出力した後に設計が変わっていないか調べる
+  python3 scripts/export_fab.py A               出力する
+  python3 scripts/export_fab.py A --overwrite   まだ発注していない改版を出し直す
+  python3 scripts/export_fab.py A --check       出力した後に、設計と製造データが変わっていないか調べる
 
 出すもの: gerbers.zip（ガーバーとドリル）、bom.csv と cpl.csv（JLCPCB の実装用）、manual_parts.csv（自分で実装する部品）、
-<名前>.step、<名前>.pdf、manifest.json（元のコミットとファイルのハッシュ）。
+<名前>.step、<名前>.pdf、manifest.json（元のコミット、設計と製造データのハッシュ）。
 
 部品の向きは KiCad と JLCPCB で違うことがある。発注画面で向きが違った部品は、hardware/checks.json の
 "cpl_rotation": {"U1": 90} に足す角度を書いて出し直す。
@@ -34,21 +35,33 @@ def git(*args):
     return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, check=True).stdout.strip()
 
 
+def digest(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def outputs(out):
+    """製造データのハッシュ。"""
+    return {f: digest(os.path.join(out, f)) for f in sorted(os.listdir(out)) if f != "manifest.json"}
+
+
 def sources(base):
     """製造データの元になるファイルのハッシュ。"""
     files = [f for f in glob.glob(os.path.join(HARDWARE, "**", "*"), recursive=True)
              if f.endswith((".kicad_sch", ".kicad_pcb", ".kicad_pro", ".kicad_dru")) and not os.path.basename(f).startswith("~")]
     files += [check_parts.CSV, os.path.join(HARDWARE, "checks.json")]
-    result = {}
-    for f in sorted(files):
-        with open(f, "rb") as h:
-            result[os.path.relpath(f, ROOT)] = hashlib.sha256(h.read()).hexdigest()
-    return result
+    return {os.path.relpath(f, ROOT): digest(f) for f in sorted(files)}
 
 
 def write_csv(path, header, rows):
     with open(path, "w", encoding="utf-8", newline="") as f:
         csv.writer(f, lineterminator="\n").writerows([header, *rows])
+
+
+def jlc_rotation(place, offset):
+    """JLCPCB の実装用の角度。裏面は、裏から見た角度に直す。"""
+    angle = float(place["Rot"])
+    return ((180 - angle if place["Side"] == "bottom" else angle) + offset) % 360
 
 
 def assembly_files(rows, placement, rotation, out):
@@ -61,7 +74,7 @@ def assembly_files(rows, placement, rotation, out):
               [[r["mpn"], ",".join(check_parts.refs(r)), r["footprint"].split(":")[-1], r["lcsc"]] for r in jlc])
     write_csv(os.path.join(out, "cpl.csv"), ["Designator", "Mid X", "Mid Y", "Layer", "Rotation"],
               [[ref, placed[ref]["PosX"] + "mm", placed[ref]["PosY"] + "mm", placed[ref]["Side"].capitalize(),
-                f"{(float(placed[ref]['Rot']) + rotation.get(ref, 0)) % 360:g}"] for ref in sorted(wanted & set(placed))])
+                f"{jlc_rotation(placed[ref], rotation.get(ref, 0)):g}"] for ref in sorted(wanted & set(placed))])
     write_csv(os.path.join(out, "manual_parts.csv"), ["refs", "mpn", "manufacturer", "lcsc", "footprint", "assembly"],
               [[r[k] for k in ("refs", "mpn", "manufacturer", "lcsc", "footprint", "assembly")] for r in rows if r["assembly"] in ("手リフロー", "手はんだ")])
     return errors
@@ -104,6 +117,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("revision")
     p.add_argument("--check", action="store_true")
+    p.add_argument("--overwrite", action="store_true")
     a = p.parse_args()
     out = os.path.join(ROOT, "fab", a.revision)
     if not re.fullmatch(r"[A-Za-z0-9._-]+", a.revision) or a.revision.startswith("."):
@@ -117,15 +131,20 @@ def main():
         if not os.path.exists(os.path.join(out, "manifest.json")):
             print(f"エラー: fab/{a.revision}/ に製造データがない")
             return 1
-        old, new = load_json(os.path.join(out, "manifest.json"))["sources"], sources(base)
-        changed = sorted(f for f in {*old, *new} if old.get(f) != new.get(f))
-        print("エラー: 出力した後に変わった: " + ", ".join(changed) if changed else "OK: 製造データは今の設計と一致している")
+        manifest, changed = load_json(os.path.join(out, "manifest.json")), []
+        for old, new in ((manifest["sources"], sources(base)), (manifest["outputs"], outputs(out))):
+            changed += sorted(f for f in {*old, *new} if old.get(f) != new.get(f))
+        print("エラー: 出力した後に変わった、消えた、または増えた: " + ", ".join(changed) if changed else "OK: 製造データは今の設計と一致している")
         return 1 if changed else 0
     if git("status", "--porcelain", "--", HARDWARE):
         print("エラー: hardware/ にコミットしていない変更がある。どの設計から出したか分からなくなるので、先にコミットする")
         return 1
-    if not load_json(os.path.join(HARDWARE, "checks.json"))["routed"]:
-        print("エラー: hardware/checks.json の routed が false。配線工程を終えてから出力する")
+    if os.path.exists(out) and not a.overwrite:
+        print(f"エラー: fab/{a.revision}/ がすでにある。発注した後なら次の改版にし、まだなら --overwrite を付ける")
+        return 1
+    conf = load_json(os.path.join(HARDWARE, "checks.json"))
+    if not conf["routed"] or conf.get("rework_phase"):
+        print("エラー: hardware/checks.json の routed が false か、rework_phase が残っている。配線工程を終えてから出力する")
         return 1
     for check in (["check_parts.py", "--stock-days", str(STOCK_DAYS)], ["check_all.py"]):
         if subprocess.run([sys.executable, os.path.join(ROOT, "scripts", check[0]), *check[1:]]).returncode:
@@ -140,7 +159,7 @@ def main():
             return 1
         with open(os.path.join(new, "manifest.json"), "w", encoding="utf-8") as f:
             json.dump({"revision": a.revision, "commit": git("rev-parse", "HEAD"), "date": datetime.date.today().isoformat(),
-                       "kicad": cli("version")[1].strip(), "sources": sources(base)}, f, ensure_ascii=False, indent=1)
+                       "kicad": cli("version")[1].strip(), "sources": sources(base), "outputs": outputs(new)}, f, ensure_ascii=False, indent=1)
         shutil.rmtree(out, ignore_errors=True)
         os.replace(new, out)
     print(f"fab/{a.revision}/ に出力した: " + "、".join(sorted(os.listdir(out))))

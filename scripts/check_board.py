@@ -3,7 +3,7 @@
 
   python3 scripts/check_board.py <.kicad_pcb> [--config <JSON>]
 
-設定は hardware/checks.json に書く。
+設定は hardware/checks.json に書く（rework_phase は check_all.py、cpl_rotation は export_fab.py が使う）。
 
   routed            配線工程が終わったら true にする。false の間は未配線を警告にとどめる
   width_exceptions  ネットクラスより細くてよい配線
@@ -18,7 +18,7 @@ import shutil
 import sys
 import tempfile
 
-from kicad_common import HARDWARE, classify, cli, ignored, load_json, report
+from kicad_common import HARDWARE, classify, cli, describe, ignored, library_path, load_json, report
 
 # 設定で無効にしたり、警告に下げたりしてはいけない検査
 CRITICAL = {
@@ -75,6 +75,17 @@ def stale_zones(pcb, refilled):
             for (net, layer, uuid), area in sorted(after.items()) if abs(area - before[net, layer, uuid]) > max(0.1, 0.01 * area)]
 
 
+def outdated_footprints(items):
+    """プロジェクトのライブラリと形が違うフットプリント。標準ライブラリは KiCad の版で変わるので、警告のままにする。"""
+    errors = []
+    for v in items:
+        lib = re.search(r"library '([^']+)'", v["description"])
+        path = library_path("fp", lib[1]) if v["type"] == "lib_footprint_mismatch" and lib and not v.get("excluded") else None
+        if path and os.path.realpath(path).startswith(os.path.realpath(HARDWARE) + os.sep):
+            errors.append(f"{describe(v)}（ライブラリを直したなら update_board.py --update-footprints で差し替える）")
+    return errors
+
+
 def drc(pcb, routed, tmp):
     base = os.path.splitext(pcb)[0]
     errors, warnings = [], []
@@ -94,7 +105,7 @@ def drc(pcb, routed, tmp):
     failures = ("Failed to fetch schematic netlist", "requires a fully annotated schematic", "ネットリストの取得に失敗", "完全なアノテーションが必要")
     if any(f in log for f in failures):
         errors.append("回路図との一致検査が実行されていない（回路図がないか、部品番号が未確定）")
-    errors += ignored(d, CRITICAL)
+    errors += ignored(d, CRITICAL | {"lib_footprint_mismatch"}) + outdated_footprints(d["violations"])
     for items, always in ((d["schematic_parity"], True), (d["violations"] + d2["violations"], False)):
         e, w = classify(items, CRITICAL, always)
         errors += e

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """回路図の部品とネットを基板へ反映する（KiCad の「回路図から基板を更新」に当たる）。
 
-  python3 scripts/update_board.py [--layers 4] [--delete-extra]
+  python3 scripts/update_board.py [--layers 4] [--delete-extra] [--update-footprints "U1 U2"]
 
 基板がなければ作る。新しい部品は、今ある部品の右側に並べる。配置済みの部品と配線は動かさない。
 フットプリントが変わった部品は、同じ位置と向きで差し替える。
+ライブラリのフットプリントを名前を変えずに直したときは、--update-footprints に部品番号を書く。
 回路図にない部品は一覧に出すだけで、--delete-extra を付けたときだけ消す（「基板だけの部品」は消さない）。
 """
 import argparse
@@ -18,12 +19,14 @@ sys.path.insert(0, os.path.join(ROOT, ".claude", "hooks"))
 from guard_kicad_lock import locked  # noqa: E402
 
 
-def apply(board, parts, delete_extra=False):
+def apply(board, parts, delete_extra=False, renew=()):
     """parts を board に反映し、(行ったことの一覧, エラーの一覧) を返す。"""
     import pcbnew
-    log, errors = [], []
+    log, errors = [], [f"--update-footprints の {ref} は回路図にない" for ref in renew if ref not in parts]
     by_path = {f.GetPath().AsString(): f for f in board.GetFootprints() if f.GetPath().AsString()}
-    by_ref = {f.GetReference(): f for f in board.GetFootprints()}
+    # 番号で対応づけるのは、今の回路図のどの部品とも ID が合わないものだけ。番号を振り直したときに取り違えない
+    current = {p["path"] for p in parts.values()}
+    by_ref = {f.GetReference(): f for f in board.GetFootprints() if f.GetPath().AsString() not in current}
     box = board.GetBoundingBox()
     x0, y0 = (box.GetRight() + pcbnew.FromMM(10), box.GetTop()) if box.GetWidth() else (pcbnew.FromMM(100), pcbnew.FromMM(50))
     x, y, column, used = x0, y0, 0, set()
@@ -33,7 +36,7 @@ def apply(board, parts, delete_extra=False):
         old = by_path.get(p["path"]) or by_ref.get(ref)
         lib, _, name = p["footprint"].partition(":")
         fp = old
-        if old is None or old.GetFPIDAsString() != p["footprint"]:
+        if old is None or ref in renew or old.GetFPIDAsString() != p["footprint"]:
             path = library_path("fp", lib)
             fp = pcbnew.FootprintLoad(path, name) if path and name else None
             if fp is None:
@@ -49,7 +52,7 @@ def apply(board, parts, delete_extra=False):
                 fp.SetPosition(old.GetPosition())
                 fp.SetOrientation(old.GetOrientation())
                 fp.SetLocked(old.IsLocked())
-                log.append(f"{ref}: フットプリントを {old.GetFPIDAsString()} から {p['footprint']} に差し替えた")
+                log.append(f"{ref}: フットプリントを {old.GetFPIDAsString()} から {p['footprint']} に差し替えた。つながる配線を確認する")
                 board.Delete(old)
             else:
                 b = fp.GetBoundingBox(False)
@@ -59,6 +62,8 @@ def apply(board, parts, delete_extra=False):
                 y, column = y + b.GetHeight() + pcbnew.FromMM(2), max(column, b.GetWidth())
                 log.append(f"{ref}: 追加した")
         used.add(fp.m_Uuid.AsString())
+        if old is fp and fp.GetReference() != ref:
+            log.append(f"{ref}: 部品番号を {fp.GetReference()} から変えた")
         fp.SetReference(ref)
         fp.SetValue(p["value"])
         fp.SetPath(pcbnew.KIID_PATH(p["path"]))
@@ -96,6 +101,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--layers", type=int, choices=(2, 4), help="基板を新しく作るときの層数（省略時は 2）")
     p.add_argument("--delete-extra", action="store_true")
+    p.add_argument("--update-footprints", default="")
     a = p.parse_args()
     base, problems = find_project()
     if problems or base is None:
@@ -119,7 +125,7 @@ def main():
     else:
         board = pcbnew.CreateEmptyBoard()
         board.SetCopperLayerCount(a.layers or 2)
-    log, errors = apply(board, parts, a.delete_extra)
+    log, errors = apply(board, parts, a.delete_extra, a.update_footprints.split())
     # 第 3 引数を True にしないと、設計ルールの入った .kicad_pro まで書き換わる
     pcbnew.SaveBoard(pcb, board, True)
     print("\n".join(log + ["エラー: " + e for e in errors]) or "変更なし")

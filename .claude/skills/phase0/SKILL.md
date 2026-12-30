@@ -39,9 +39,10 @@ description: 工程 0。基板の目的、電源、入出力、外形、製造�
 
 ```bash
 grep -nE '<[^>]+>' agent_docs/project/spec.md CLAUDE.md
+sed '/^## 回路ブロック/,$d' agent_docs/project/plan.md | grep -nE '<[^>]+>'
 ```
 
-`CLAUDE.md` で残ってよいのは、コマンドの説明にある `<工程>` だけ。
+`CLAUDE.md` で残ってよいのは、コマンドの説明にある `<工程>` だけ。`plan.md` の「回路ブロック」より後は、工程 1 で書く。
 
 ## ユーザーが見ること
 

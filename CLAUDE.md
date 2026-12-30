@@ -34,7 +34,7 @@
 
 工程の途中では止まらずに進め、PR とレビュー（`agent_docs/common/pr_review.md`）まで済ませて報告する。
 
-前の工程の決定を変えるときは、理由を ADR（`agent_docs/common/adr_guide.md`）に書き、影響する検査をやり直す。
+前の工程の決定を変えるときは、理由を ADR（`agent_docs/common/adr_guide.md`）に書き、`agent_docs/common/phase_flow.md` の「前の工程に戻る」に従う。
 
 ## 対象の範囲
 

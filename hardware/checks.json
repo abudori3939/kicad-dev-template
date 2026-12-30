@@ -1,4 +1,6 @@
 {
   "routed": false,
-  "width_exceptions": []
+  "rework_phase": null,
+  "width_exceptions": [],
+  "cpl_rotation": {}
 }

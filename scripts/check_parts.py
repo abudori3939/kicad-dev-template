@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """部品表 hardware/parts.csv を検査する: 記入漏れ、ライブラリの有無、回路図との一致、ピンとパッドの対応。
 
-  python3 scripts/check_parts.py [--stock-days 7]
+  python3 scripts/check_parts.py [--stock-days 7] [--table-only]
 
 refs は空白区切りで書く（例: "R1 R2"）。同じ部品を使う番号は 1 行にまとめる。
 assembly は次のどれか: JLCPCB、手リフロー、手はんだ、実装しない。
 alternatives と margin は、該当がなければ「なし」と書く。
 --stock-days を付けると、在庫を確認した日が古い行をエラーにする（製造データを出す前に使う）。
+--table-only を付けると、回路図とは比べない。
 """
 import argparse
 import csv
@@ -87,8 +88,8 @@ def check_rows(rows, stock_days=None, today=None):
 
 
 def compare(rows, parts):
-    """部品表と回路図の部品を比べる。"""
-    errors, table = [], {ref: r for r in rows for ref in refs(r)}
+    """部品表と回路図の部品を比べ、(エラー, 警告) を返す。"""
+    errors, warnings, table = [], [], {ref: r for r in rows for ref in refs(r)}
     for ref in sorted(set(table) - set(parts)):
         errors.append(f"{ref} が回路図にない")
     for ref, p in sorted(parts.items()):
@@ -103,25 +104,29 @@ def compare(rows, parts):
         if ("dnp" in p["flags"]) != (r["assembly"] == "実装しない"):
             errors.append(f"{ref}: 「実装しない」の指定が、部品表と回路図で違う")
         if p["footprint"] and exists("fp", p["footprint"]):
-            missing = sorted(set(p["pins"]) - pads(p["footprint"]))
+            missing, unused = sorted(set(p["pins"]) - pads(p["footprint"])), sorted(pads(p["footprint"]) - set(p["pins"]) - {""})
+            if unused:
+                warnings.append(f"{ref}: パッド {', '.join(unused)} に対応するピンがシンボルにない。放熱パッドなら、GND などにつながらない")
             if missing:
                 errors.append(f"{ref}: ピン {', '.join(missing)} に対応するパッドが {p['footprint']} にない")
-    return errors
+    return errors, warnings
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--stock-days", type=int)
+    p.add_argument("--table-only", action="store_true")
     a = p.parse_args(argv)
     rows, (base, problems) = load(), find_project()
-    errors = problems + check_rows(rows, a.stock_days)
-    if base and os.path.exists(base + ".kicad_sch"):
+    errors, warnings = problems + check_rows(rows, a.stock_days), []
+    if not a.table_only and base and os.path.exists(base + ".kicad_sch"):
         with tempfile.TemporaryDirectory() as tmp:
             try:
-                errors += compare(rows, components(base + ".kicad_sch", tmp))
+                found, warnings = compare(rows, components(base + ".kicad_sch", tmp))
+                errors += found
             except RuntimeError as e:
                 errors.append(str(e))
-    return report(f"部品表（{len(rows)} 行）", errors)
+    return report(f"部品表（{len(rows)} 行）", errors, warnings)
 
 
 if __name__ == "__main__":
