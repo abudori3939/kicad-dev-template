@@ -52,4 +52,4 @@ KiCad の基板設計を、仕様から製造データの出力まで Claude Cod
 
 ## ライセンス
 
-[MIT](LICENSE)
+[Apache License 2.0](LICENSE)
