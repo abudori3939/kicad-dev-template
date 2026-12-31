@@ -29,5 +29,5 @@
 2. `spec.md`、`plan.md`、ADR を、決めた内容に合わせる。
 3. `progress.md` を、マージされた後に読んで正しい状態にする（次の工程、完了した工程、未解決事項）。
 4. コミットして push し、PR を作る。本文の書き方とレビューの進め方は `agent_docs/common/pr_review.md` に従う。
-5. Reviewer がマージ OK を出したら、ユーザーが見る点を挙げて報告し、止まる。
+5. `pr_review.md` の「レビュー開始の連絡」の形で伝え、レビューを収束させる。終わったら「完了報告」の形で報告し、止まる。
 6. テンプレートの不足やうまくいった手順に気づいたら、`progress.md` の「テンプレートへの還元」に書く（`agent_docs/common/upstream_feedback.md`）。
